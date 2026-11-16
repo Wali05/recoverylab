@@ -2,260 +2,125 @@
 
 [![CI](https://github.com/Wali05/recoverylab/actions/workflows/ci.yml/badge.svg)](https://github.com/Wali05/recoverylab/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/Wali05/recoverylab)](https://github.com/Wali05/recoverylab/releases/latest)
+[![Go Reference](https://pkg.go.dev/badge/github.com/Wali05/recoverylab.svg)](https://pkg.go.dev/github.com/Wali05/recoverylab)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**A local failure lab for APIs that write data.**
+**Find out whether your API creates one order or two when a client retries.**
 
-Imagine your API creates an order and sends `200 OK`, but the response disappears on the way back. The client retries. RecoveryLab recreates that moment, then checks whether the order was created once or twice.
+Your API creates an order and sends `201 Created`, but the reply never arrives. The client retries. RecoveryLab recreates that moment against your local service, then checks what actually changed instead of trusting the status code. It does the same for a client that hangs up mid-request, a burst of identical requests, a reused idempotency key, and a process crash. When something breaks, it says what happened, the likely cause, and what usually fixes it.
 
-It can also send duplicate requests at the same time, restart your service after a process crash, or reuse an idempotency key for a *different* request. Each time, it checks what actually changed in the state your service exposes instead of trusting the HTTP status. When something breaks, it tells you what happened, the likely cause, and what usually fixes it.
+It is a single binary with no dependencies. It needs no account, no Docker, and no changes to your code.
 
-![RecoveryLab auditing a service with a check-then-write race and explaining the fix](docs/assets/audit.png)
+![RecoveryLab auditing a service that loses its key when the client disconnects, and explaining the fix](docs/assets/audit.png)
+
+## Contents
+
+- [See it run](#see-it-run)
+- [Check your own API](#check-your-own-api)
+- [What it checks](#what-it-checks)
+- [Based on how real APIs behave](#based-on-how-real-apis-behave)
+- [Reports and CI](#reports-and-ci)
+- [Tested against real projects](#tested-against-real-projects)
+- [How it compares](#how-it-compares)
+- [Limits](#limits)
+- [Install](#install)
+- [Documentation](#documentation)
+- [Contributing](#contributing)
 
 ## See it run
 
-With [Go 1.23+](https://go.dev/dl/) installed, run this from the repository root:
+With [Go 1.23+](https://go.dev/dl/), from a clone of this repository:
 
 ```sh
 go run ./cmd/recoverylab demo
 ```
 
-The demo starts its own test servers. You don't need Docker, an account, or an API key. For each failure, it shows a server that handles it correctly and one with a deliberate bug:
+The demo starts its own test servers. Each failure runs twice: against a server that handles it correctly, and against one with a deliberate bug.
 
-```text
-A write succeeds, its reply vanishes, and the client retries. (observed/expected)
-Lost response: correct PASS 1/1 | duplicate bug VIOLATION 2/1
-16 requests at once: correct PASS 1/1 | race bug VIOLATION 16/1
-Crash after 2xx: correct PASS 1/1 | early ack bug VIOLATION 0/1
-Demo passed: 3 healthy cases held; 3 injected defects were detected.
-```
+![Terminal output of the demo: five failures, each passing on the correct server and caught on the buggy one](docs/assets/demo.png)
 
-![Terminal preview of the six built-in RecoveryLab demo cases](docs/assets/demo.png)
-
-The numbers are observed/expected state values. `VIOLATION 2/1` means two writes occurred when the scenario expected one. A `VIOLATION` is the *correct* result for a deliberately buggy fixture.
-
-The built-in servers make those bugs easy to reproduce. A race in your own service may take several runs to catch.
+The numbers are writes observed over writes expected. `VIOLATION 2/1` means two writes happened where one should have. On the buggy servers a `VIOLATION` is the right answer: it shows the check can catch the bug.
 
 ## Check your own API
 
-[Install RecoveryLab](#install) (or use `go run ./cmd/recoverylab` from a clone) and start your service locally.
+[Install RecoveryLab](#install) and start your service locally.
 
-**If it has an OpenAPI document**, which FastAPI, Spring with springdoc, ASP.NET Core, and NestJS can all serve, two commands cover every write endpoint:
+**If it serves an OpenAPI document** (FastAPI, Spring with springdoc, ASP.NET Core, and NestJS do), two commands cover every endpoint that creates something:
 
 ```sh
 recoverylab discover --base http://127.0.0.1:8000
 recoverylab audit recoverylab/
 ```
 
-`discover` finds the document at the usual paths (`/openapi.json`, `/v3/api-docs`, `/openapi/v1.json`, `/swagger/v1/swagger.json`, `/api-json`, and a few more), or you can pass `--openapi` with a URL or file. For each `POST` it builds a body from the schema (required fields, examples, enums, formats, and length limits) and pairs it with the `GET` on the same path to count the effect. It checks that list against the live service before writing anything. Endpoints it can't handle on its own are listed with the reason, such as a path parameter that needs `--param id=42`. String values include `{{run_id}}`, so a unique email or username doesn't collide on the next run. Look over the generated bodies before trusting the verdicts. It reads JSON documents only.
+`discover` finds the document at the usual paths, builds a request body for each `POST` from its schema, and pairs it with the `GET` on the same path to count the effect. It checks its choices against the live service and lists the endpoints it can't handle with the reason. Look over the generated bodies before trusting the verdicts.
 
-**For a single endpoint**, point `init` at the write and at something that shows its effect. That can be a count, or just the list endpoint:
+**For a single endpoint**, point `init` at the write and at something that shows its effect, such as the list endpoint:
 
 ```sh
 recoverylab init --url http://127.0.0.1:8080/orders --state http://127.0.0.1:8080/orders --body '{"sku":"book","quantity":1}'
 recoverylab audit recoverylab.json
 ```
 
-`init` reads the state endpoint, finds the numbers and lists that could count the write, and saves a scenario using the most likely one. Both commands add an `Idempotency-Key` header with a fresh value per run; pass `--no-key` if your API identifies operations another way, and `--header 'Authorization: Bearer …'` for auth.
+Both commands add an `Idempotency-Key` header with a fresh value per run. Useful flags:
 
-`audit` takes one scenario, several, or a folder, and runs every failure that applies to each request:
+| Flag | Use it when |
+| --- | --- |
+| `--key-header X-Idempotency-Key` | your API uses another name for the key |
+| `--no-key` | your API identifies operations some other way |
+| `--header 'Authorization: Bearer …'` | the service needs auth |
+| `--param id=42` | (`discover`) a path has a parameter |
 
-- **Lost response:** the reply vanishes and the client retries. The retry must succeed and return the same IDs as the lost reply, so `"id"` or `"order_id"` can't change. Fields meant to differ per request, such as `request_id`, are ignored.
-- **Concurrent duplicates:** five bursts of 16 identical requests (`--bursts` changes the count), because a race doesn't show up every time. Besides the count, no copy may get a 5xx. A duplicate that arrives mid-request should get 409, as the [IETF Idempotency-Key draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header) and [Stripe](https://docs.stripe.com/idempotency) do.
-- **Key reuse:** the same key with one value in the body changed, such as `quantity` going from 1 to 2. Set `changed_body` to choose the change yourself.
-- **Crash after ack:** RecoveryLab kills your process right after a 2xx, restarts it, checks the write survived, and retries. This one needs a [`service` block](#test-a-crash-after-a-successful-response) so RecoveryLab can start your server itself; otherwise it's skipped and the audit tells you why.
+The result is a plain JSON scenario file you can read, edit, and commit. The [scenario reference](docs/scenarios.md) covers every setting.
 
-Every finding comes with an explanation written for the person who has to fix it. For a check-then-write race, that's the race itself, plus "make claiming the key atomic: a unique index on the key plus `INSERT ... ON CONFLICT DO NOTHING`". If RecoveryLab couldn't finish (nothing listening, a pointer that doesn't match, a first request that failed), it says so and suggests the next thing to try instead of handing you a stack trace. Each finding also links to [the fixing guide](docs/fixing.md), which shows the whole pattern: one table, one transaction, the replay, and the 409, with PostgreSQL and Go code.
+## What it checks
 
-To keep or share the result, add `--html report.html` for a single-file report with the full timeline, `--junit report.xml` for your CI's test tab, `--markdown summary.md` for a pull request comment, or `--badge badge.svg` for your own README:
+`audit` runs every failure that applies to a request:
+
+| Failure | What RecoveryLab does | What it catches |
+| --- | --- | --- |
+| **Lost response** | Lets the service handle the request, drops the reply, and retries. | A retry that repeats the write, fails, or returns a different ID than the lost reply. |
+| **Client timeout** | Sends the request, hangs up without reading the reply, and retries. Backs off while the service answers 409. | A handler cancelled halfway: the effect saved without its key, the key saved without its effect, or a key left locked. |
+| **Concurrent duplicates** | Sends 16 identical requests at once, five times over. | A check-then-write race, and duplicates that get a 500 instead of a 409. |
+| **Key reuse** | Sends a different body with a key that was already used. | A changed request that is quietly run, or quietly answered with the first result. |
+| **Crash after ack** | Kills your process right after a 2xx, restarts it, checks the write survived, and retries. | A success reply sent before the write was durable, and keys that don't survive a restart. |
+
+Every check reads your state before and after and compares the change with what one request should do. The crash check needs a [`service` block](docs/scenarios.md#crash-after-a-successful-response) so RecoveryLab can start your server itself; without one it is skipped and the audit says why.
+
+Each finding comes with an explanation written for the person who has to fix it, and a link to the matching section of [the fixing guide](docs/fixing.md), which shows the whole pattern with PostgreSQL and Go: one table, one transaction, the replay, and the 409. If RecoveryLab couldn't finish (nothing listening, a pointer that doesn't match), it says so and suggests the next thing to try instead of printing a stack trace.
+
+`recoverylab run scenario.json` runs only the failure named in the file, and `--repeat 20` runs it twenty times to catch an intermittent race.
+
+## Based on how real APIs behave
+
+There is no finished standard for idempotency keys. The [IETF draft](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header/) expired in April 2026, and the large APIs differ on the details:
+
+| | Key | Reused with a different body | Duplicate while the first is running |
+| --- | --- | --- | --- |
+| IETF draft 07 | `Idempotency-Key` header | 422 | 409 |
+| Stripe | `Idempotency-Key` header, up to 255 characters, kept at least 24 hours | error | conflict; safe to retry |
+| Adyen | `idempotency-key` header, up to 64 characters, kept at least 7 days | | |
+| PayPal | `PayPal-Request-Id` header | | |
+| Checkout.com | `Cko-Idempotency-Key` header | | 409 |
+| Square | `idempotency_key` in the body, up to 45 characters | error | |
+| GoCardless | `Idempotency-Key` header; a repeat gets 409 naming the existing resource | | |
+
+RecoveryLab's defaults follow from that. It recognizes all of these key names. An audit accepts 400, 409, or 422 for a reused key, because refusing the request matters more than the code. A 409 for a duplicate in flight passes, and a 500 doesn't. Everything is adjustable per scenario when your contract differs. [Idempotency in published APIs](docs/idempotency-in-the-wild.md) has the full comparison with sources.
+
+## Reports and CI
+
+Add any of these to `audit` or `run`:
+
+| Flag | Output |
+| --- | --- |
+| `--html report.html` | One self-contained page with explanations and full timelines |
+| `--junit report.xml` | Your CI's test tab |
+| `--markdown summary.md` | A table for a pull request comment or job summary |
+| `--badge badge.svg` | A badge for your README |
+| `--format json` | The complete result for scripts |
 
 ![retry safety: 3/3 held](docs/assets/badge-pass.svg) ![retry safety: 1/6 held](docs/assets/badge-fail.svg)
 
-They all work with `run` too, and with several endpoints they combine into one report.
-
-## Tested against real projects
-
-Here are three checks outside the built-in demo:
-
-| Service | Lost-response test |
-| --- | --- |
-| [NetCore](https://github.com/Wali05/NetCore), my own project | Allocation count `0 → 2`; `VIOLATION` when the test expected one. |
-| [PocketBase](https://github.com/pocketbase/pocketbase), an unrelated project | Record count `0 → 2`; `VIOLATION` when the test expected one. |
-| [Spring Boot idempotency sample](https://github.com/arthurfaby/spring-boot-starter-idempotency), an unrelated project | Ledger count `0 → 1`; `PASS` with the same idempotency key on the retry. |
-
-Those results show what happened in these setups, not a bug in NetCore or PocketBase: neither tested endpoint promises idempotency. The Spring sample keeps its ledger in memory, so its passing result says nothing about crash recovery. See the [NetCore check](docs/independent-check.md) and [third-party checks](docs/external-checks.md) for the setups and limits.
-
-A more focused check uses projects that actually promise safe retries. I tested [three idempotency projects](docs/idempotency-contract-checks.md): an Express middleware, a FastAPI decorator, and the Spring payment sample. Each handled ten lost-response runs with one effect and the same operation ID on retry. I then ran 100 bursts of 16 requests with the same key against each project. All 300 bursts had one effect; in-progress requests got 409 where expected. Turning off the guard in the Express and FastAPI hosts made every control burst create 16 effects. These are local contract checks, not discovered bugs in those projects.
-
-For a restart check with a persistent store, I ran [idempot-js with SQLite](docs/persistent-idempotency-check.md). Its middleware kept one order and replayed the same ID in 20 process-crash runs. With the guard switched off in the test host, all five control runs created a second order. That checks this specific setup; it does not establish safety across database failures or crashes inside the write handler.
-
-I also [checked changed-payload key reuse](docs/key-reuse-check.md) against the same SQLite-backed middleware. It rejected a changed order with HTTP 422 and kept one new order in all 20 runs. With the middleware disabled, five control runs each created a second order. Those are local contract checks, not upstream bug reports.
-
-For breadth, I also tried the older state-only test against [20 small FastAPI repos](docs/compatibility-checks.md) and [27 Flask, Express, and Spring repos](docs/compatibility-checks-2.md). That historical sweep, including the three earlier checks, covered **50 distinct repos**; the SQLite check above is additional. The extra 47 are mostly educational CRUD apps, not a representative sample of production systems. In those runs, 36 created two records and 11 created one; ten of the 11 one-record runs returned an error on retry. Those are historical v0.1.2 verdicts; the current version would flag those ten rejected retries as violations. The linked notes preserve the original run data.
-
-## Install
-
-On macOS or Linux:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/Wali05/recoverylab/main/install.sh | sh
-```
-
-The [script](install.sh) downloads the latest release for your system, checks it against the published SHA-256 sums, and installs it to `~/.local/bin`. Set `RECOVERYLAB_VERSION=v0.6.0` to pick a version or `RECOVERYLAB_INSTALL_DIR` to pick the folder. It's short enough to read before you run it.
-
-If you have Go 1.23 or newer:
-
-```sh
-go install github.com/Wali05/recoverylab/cmd/recoverylab@latest
-recoverylab demo
-```
-
-Or [download the latest release](https://github.com/Wali05/recoverylab/releases/latest) for Windows, macOS, or Linux. Rename the file to `recoverylab` (`recoverylab.exe` on Windows) and put it on your `PATH`. On macOS and Linux, run `chmod +x recoverylab` first. The release includes SHA-256 checksums. The binaries aren't signed.
-
-If you'd rather build it yourself, run `go build -o recoverylab ./cmd/recoverylab` from the repo (`go build -o recoverylab.exe ./cmd/recoverylab` on Windows).
-
-## What it tests
-
-| Scenario | What RecoveryLab does | What you learn |
-| --- | --- | --- |
-| `lost-response` | Lets the service process a request, drops the reply, then sends the same request again. | Whether a retry repeats the side effect and whether the client gets a successful reply. |
-| `concurrent-duplicates` | Sends 2–64 copies of the same request together. | Whether this burst caused a duplicate side effect or returned a response code outside the optional list you allow. |
-| `crash-after-ack` | Starts your service, sends a request, kills its process after a 2xx response, then restarts it. It can retry the same request after restart. | Whether the acknowledged effect survived, and whether the retry keeps the same result without a second effect. |
-| `key-reuse` | Sends one request, changes its JSON body, and sends it again with the same idempotency key. | Whether the changed request is rejected with your declared 4xx code and leaves no second effect. |
-
-RecoveryLab reads your state endpoint before and after the experiment. For each check, it compares the observed integer with `baseline + expected_delta`. A crash scenario with a retry also checks state before that retry. Lost-response retries, and post-restart retries when enabled, require a successful (2xx) reply by default. It can only judge the state and reply you expose; a passing run is not proof that every possible side effect is safe.
-
-## Write a scenario by hand
-
-`init` and `discover` write this file for you, but every setting is plain JSON you can edit. Add `"$schema": "https://raw.githubusercontent.com/Wali05/recoverylab/main/docs/scenario.schema.json"` at the top and editors such as VS Code will autocomplete settings and flag mistakes as you type. Use a disposable local service with a write endpoint and a `GET` endpoint that exposes the effect as an integer. Keep other writers out of the test while it runs. Here is a scenario for a service listening on `127.0.0.1:8080`:
-
-```json
-{
-  "name": "order-is-created-once",
-  "scenario": "lost-response",
-  "request": {
-    "method": "POST",
-    "url": "http://127.0.0.1:8080/orders",
-    "headers": {
-      "Content-Type": "application/json",
-      "Idempotency-Key": "recoverylab-{{run_id}}"
-    },
-    "body": { "sku": "book", "quantity": 1 }
-  },
-  "observe": {
-    "url": "http://127.0.0.1:8080/state",
-    "pointer": "/order_count",
-    "expected_delta": 1
-  },
-  "retry_response": {
-    "same_json_pointers": ["/order_id"]
-  }
-}
-```
-
-Save that as `scenario.json`, change the URLs and JSON pointers to match your service, then run:
-
-```sh
-go run ./cmd/recoverylab validate scenario.json
-go run ./cmd/recoverylab run scenario.json
-```
-
-`run` performs only the scenario named in the file; `audit` ignores that field and runs all of them.
-
-`validate` also rejects unknown settings and duplicate JSON keys, including keys nested in the request body, so an overwritten value cannot quietly change the experiment.
-
-`{{run_id}}` is replaced once per run, so the original request and retry share a key, while the next run gets a fresh one. Put it in the idempotency key, URL, or JSON body wherever your service identifies an operation. Make sure the state endpoint measures the thing you care about: an order count can reveal duplicate orders, while an HTTP 200 alone cannot.
-
-The `retry_response` block compares a stable value in the original and retry replies. In this example, both replies must contain the same `/order_id`. Remove that block if your API doesn't return JSON with an order ID; the default 2xx retry check still runs. A different 2xx reply is allowed, such as `201 Created` followed by `200 OK`, as long as the selected values match. If your API contract deliberately returns a non-2xx code for duplicates, set `"allowed_statuses": [409]` inside `retry_response` to check for that code instead. Response bodies used for comparison are limited to 1 MiB and are not written to reports.
-
-Your API doesn't need a special count endpoint. If `GET /orders` returns a list, point at the array and add `"measure": "length"`: `{ "url": "http://127.0.0.1:8080/orders", "pointer": "/data", "measure": "length", "expected_delta": 1 }`. Use `"pointer": ""` when the response itself is the array. A `null` list counts as zero. Paginated lists only show one page, so use a page size larger than the test data.
-
-If the state endpoint needs authentication, add `"headers": { "Authorization": "Bearer {{env:API_TOKEN}}" }` inside `observe`, and the same in `request.headers` if the write needs it. `{{env:NAME}}` reads the variable when the scenario runs, so the token never sits in a file you commit, and a missing variable stops the run with its name. It works only in header values, which reports never include.
-
-One count can hide another broken effect. To check several effects, replace `observe` with named `checks` (up to 16). For example, checking orders alone would miss a duplicate charge:
-
-```json
-{
-  "checks": [
-    { "name": "orders", "url": "http://127.0.0.1:8080/state", "pointer": "/order_count", "expected_delta": 1 },
-    { "name": "charges", "url": "http://127.0.0.1:8080/state", "pointer": "/charge_count", "expected_delta": 1 }
-  ]
-}
-```
-
-Keep the `name`, `scenario`, and `request` fields from the first example; the block above only shows the replacement for `observe`.
-
-To see the same flow without writing a service, start the included fixture in one terminal:
-
-```sh
-go run ./cmd/recoverylab fixture --mode correct --listen 127.0.0.1:8080 --journal .recoverylab/fixture.jsonl
-```
-
-Then, in a second terminal:
-
-```sh
-go run ./cmd/recoverylab run examples/lost-response.json
-```
-
-Stop the fixture before changing its mode. To try the duplicate bug, start it with `--mode duplicate-bug` and a **new journal path**, then run the same scenario. For overlapping requests, use [examples/concurrent-duplicates.json](examples/concurrent-duplicates.json) and the fixture's `race-bug` mode.
-
-For a changed-payload test, run [examples/key-reuse.json](examples/key-reuse.json) against the `correct` fixture. It should return `PASS` with HTTP 422 and one write. Against `duplicate-bug` with a fresh journal, it should return `VIOLATION` with two writes. The scenario requires an `Idempotency-Key` header and two JSON bodies with a real value difference. If your API promises a different rejection status, add `"expected_reuse_status": 409` at the top level of the scenario. The default 422 comes from an [expired IETF Internet-Draft](https://datatracker.ietf.org/doc/html/draft-ietf-httpapi-idempotency-key-header#section-2.7); use your own API contract as the source of truth. See the [outside-project check](docs/key-reuse-check.md) for a reproduction recipe and measured results.
-
-For a concurrent scenario, add `"concurrent_response": { "allowed_statuses": [201, 409] }` if your API returns 201 to the winning request and 409 while that request is still running. Any other code then becomes a `VIOLATION`, even if the final count is correct. Use the codes your API actually promises. Without this block, concurrent response codes are recorded but only the state checks decide the verdict.
-
-For a Docker Compose service, [publish its HTTP port on host loopback](https://docs.docker.com/get-started/docker-concepts/running-containers/publishing-ports/), for example `ports: ["127.0.0.1:8080:8080"]`, and use `http://127.0.0.1:8080` in the scenario. RecoveryLab cannot directly address a container-only bridge IP from the host. The managed-process crash scenario requires a foreground process it can kill; it does not kill a Docker container.
-
-### Test a crash after a successful response
-
-This scenario needs a foreground service that RecoveryLab can start and kill. In the scenario above, change `scenario` to `crash-after-ack` and add a `service` key with this object as its value:
-
-```json
-{
-  "command": ["/absolute/path/to/my-service", "--port", "8080"],
-  "ready_url": "http://127.0.0.1:8080/health",
-  "startup_timeout": "10s"
-}
-```
-
-The command must run the server process directly and store its data outside the process. Relative command paths use `service.working_dir`, which defaults to the scenario file's directory. Only run scenario files you trust: this command executes on your computer.
-
-RecoveryLab waits for `ready_url`, reads the baseline, sends the operation, kills the process after a 2xx response, restarts it, and reads state again. Use an endpoint whose 2xx response means the write should already be durable.
-
-To also retry the same request after restart, add `"retry_response": { "same_json_pointers": ["/order_id"] }` to the scenario. RecoveryLab checks state **before** that retry, compares the two replies, then checks state once more. This catches a write that only appears because the retry repaired it, or a retry that creates a second order. The post-restart retry needs 2xx unless you declare other `allowed_statuses`. Omit `retry_response` to keep the durability-only check. With an installed `recoverylab` binary, try the [working fixture example](examples/crash-retry.json):
-
-```sh
-recoverylab run examples/crash-retry.json
-```
-
-The [PocketBase check](docs/crash-retry-check.md) shows a third-party service that duplicates the write on retry. The [SQLite-backed idempotency check](docs/persistent-idempotency-check.md) shows a service that keeps one write and the same reply across a process restart.
-
-This tests a **process crash after acknowledgement**; it does not crash a separate database, simulate a power loss, or choose a crash point inside your handler. See [design notes](docs/design.md) for the precise timeline.
-
-## Read the result
-
-| Exit code | Result | Meaning |
-| --- | --- | --- |
-| `0` | `PASS` | State checks and any declared response checks matched. |
-| `1` | `VIOLATION` | The fault ran, and a state or response check failed. |
-| `2` | `ERROR` | Setup, a request, or an observation failed; there is no correctness verdict. |
-
-These are the built `recoverylab` binary's exit codes. `go run` can wrap a nonzero exit; use the built binary when checking exit codes in CI.
-
-Color output turns off when you pipe it or set `NO_COLOR`. For a machine-readable report, run `go run ./cmd/recoverylab run --format json --output report.json scenario.json`. The JSON includes the request outcomes and a timestamped event timeline. The integer is selected with an [RFC 6901 JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), such as `/count`.
-
-When a crash scenario includes a post-restart retry, the JSON report has both `after_restart_checks` (before retry) and `checks` (after retry). A mismatch in either set is a `VIOLATION`.
-
-RecoveryLab accepts loopback HTTP(S) URLs only and does not follow redirects. Its current scope is one operation and up to 16 named integer checks per run. Those checks can still miss effects that your state endpoints do not show.
-
-The `key-reuse` scenario checks the exact rejection status and the declared state count. It does not compare the rejection body or determine whether a service's fingerprint covers every relevant field. It sends an intentionally invalid second request to test how the service handles accidental key reuse.
-
-Concurrent response codes decide `PASS` or `VIOLATION` only when `concurrent_response.allowed_statuses` is set. In lost-response runs, the retry status always decides the verdict. Matching a selected JSON value is optional for lost-response runs and checks only those selected fields, not the whole response or its timing. Concurrent runs do not compare response bodies. The request body and observation response are limited to 1 MiB each.
-
-A single run may miss an intermittent race. With the fixture or your service running, use `go run ./cmd/recoverylab run --repeat 20 examples/concurrent-duplicates.json` to try 20 independent bursts; each gets a fresh `{{run_id}}`. A batch reports every result and exits with a violation if any run found one. With `--format json` or `--output`, repeated runs produce one JSON object containing a `reports` array. Asynchronous or eventually consistent writes need a different check because RecoveryLab reads state immediately after the requests finish.
-
-## Use it in CI
-
-The repo is also a GitHub Action. Start your API in the job however you normally do, then:
+The repository is also a GitHub Action. Start your API in the job the way you normally do, then:
 
 ```yaml
 - uses: Wali05/recoverylab@v0.6.0
@@ -268,17 +133,87 @@ The repo is also a GitHub Action. Start your API in the job however you normally
     path: recoverylab-report.html
 ```
 
-Pinned to a release, the action downloads that release's binary and checks its SHA-256 sum, so it starts in seconds. `@main` or a commit SHA builds from source instead. The job fails on a violation, the job page gets a summary table with the explanations, and the uploaded HTML report has the full timeline. Inputs: `command` (`audit` or `run`), `bursts`, `repeat`, `html`, `junit`, `badge`, and `summary`. The `status` output is `PASS`, `VIOLATION`, or `ERROR`. RecoveryLab's own CI [runs the action](.github/workflows/ci.yml) against the built-in fixture on every push, and runs `discover` against the fixture's OpenAPI document.
+Pinned to a release, the action downloads that release's binary and verifies its SHA-256 sum, so it starts in seconds. The job fails on a violation, and the job page gets a summary table with the explanations. Inputs are `command` (`audit` or `run`), `bursts`, `repeat`, `html`, `junit`, `badge`, and `summary`; the `status` output is `PASS`, `VIOLATION`, or `ERROR`.
 
-Outside GitHub, install the binary and run `recoverylab audit --junit report.xml scenario.json`; exit codes are listed below.
+Anywhere else, run `recoverylab audit --junit report.xml recoverylab/` and use the exit code: `0` every check held, `1` a violation, `2` a check couldn't finish.
 
-## Develop
+## Tested against real projects
+
+Beyond the built-in fixture, I ran RecoveryLab against other people's code. These are local checks of specific setups, not bug reports.
+
+| What | Result | Notes |
+| --- | --- | --- |
+| Three idempotency libraries: an Express middleware, a FastAPI decorator, a Spring sample | 300 bursts of 16 requests: one effect every time, with 409s where expected. With the guard removed, every burst created 16. | [Contract checks](docs/idempotency-contract-checks.md) |
+| [idempot-js](docs/persistent-idempotency-check.md) with SQLite | One order and the same ID across 20 process crashes. | Guard off: a second order in 5 of 5 runs. |
+| The same middleware, [key reuse](docs/key-reuse-check.md) | Changed body rejected with 422 in 20 of 20 runs. | |
+| [PocketBase](docs/crash-retry-check.md), [NetCore](docs/independent-check.md), [a Spring sample](docs/external-checks.md) | PocketBase and NetCore created two records on retry; the Spring sample created one. | Neither of the first two promises idempotency on those endpoints. |
+| 47 small FastAPI, Flask, Express, and Spring apps | 36 created two records on a retried request. | [Part 1](docs/compatibility-checks.md), [part 2](docs/compatibility-checks-2.md). Mostly educational CRUD apps, run with v0.1.2; not a sample of production systems. |
+
+## How it compares
+
+RecoveryLab does one narrow thing: it checks that a single write endpoint stays correct when a request is repeated. Other tools cover the ground around it.
+
+| Tool | What it's for | The difference |
+| --- | --- | --- |
+| [Toxiproxy](https://github.com/Shopify/toxiproxy) | A proxy that adds latency, timeouts, and dropped connections between services. | It injects faults and leaves the assertions to your tests. RecoveryLab picks the faults that cause retries and judges the outcome. |
+| [Schemathesis](https://github.com/schemathesis/schemathesis) | Generates requests from an OpenAPI schema to find crashes and schema violations. | It explores many inputs. RecoveryLab repeats one valid request under failure. They work well together. |
+| [Jepsen](https://jepsen.io) | Consistency testing of distributed databases under partitions and clock faults. | It tests the datastore, across a cluster. RecoveryLab tests your handler's retry logic, on a laptop. |
+| Load testers such as [k6](https://k6.io) | Throughput and latency under load. | They measure speed. RecoveryLab measures correctness of one operation. |
+
+## Limits
+
+A passing audit means the checks you declared held in these runs. It doesn't prove the endpoint is safe.
+
+- **It sees only the state you expose.** A duplicate charge is invisible if you only count orders. Declare up to 16 [named checks](docs/scenarios.md#observing-state).
+- **Local services only.** Requests go to loopback addresses and redirects aren't followed. This is deliberate: the tool creates data and kills processes.
+- **Races are a matter of luck.** A race doesn't show up on every run, and a narrow one can slip through five bursts. Raise `--bursts`.
+- **State is read immediately.** Writes that land later through a queue need a count that includes pending work.
+- **One crash point.** The process is killed after the 2xx. Crashes inside the handler, database failures, and power loss are out of scope.
+- **Not checked:** key expiry, key scope between accounts, and whether the request fingerprint covers every field. `discover` reads JSON OpenAPI documents, not YAML.
+
+[Design notes](docs/design.md) describe how each failure is injected and exactly what each verdict means.
+
+## Install
+
+macOS or Linux:
 
 ```sh
-go test ./...
-go vet ./...
+curl -fsSL https://raw.githubusercontent.com/Wali05/recoverylab/main/install.sh | sh
 ```
 
-The project uses only Go's standard library. Code lives in `internal/`: `engine` injects the faults, `audit` plans and runs a full audit, `explain` turns a report into plain language, `openapi` reads OpenAPI documents for `discover`, and `report` writes HTML, JUnit, Markdown, and badges. Changes are listed in the [changelog](CHANGELOG.md). See [CONTRIBUTING.md](CONTRIBUTING.md) to work on it and [SECURITY.md](SECURITY.md) to report a security problem. Tagged builds produce Windows, Linux, and macOS binaries for GitHub Releases; see the [release workflow](.github/workflows/release.yml).
+The [script](install.sh) downloads the latest release for your system, verifies it against the published SHA-256 sums, and installs it to `~/.local/bin`. `RECOVERYLAB_VERSION=v0.6.0` picks a version and `RECOVERYLAB_INSTALL_DIR` picks the folder.
 
-MIT licensed. See [LICENSE](LICENSE).
+With Go 1.23 or newer:
+
+```sh
+go install github.com/Wali05/recoverylab/cmd/recoverylab@latest
+```
+
+Windows, or by hand: [download a binary](https://github.com/Wali05/recoverylab/releases/latest), rename it to `recoverylab` (`recoverylab.exe` on Windows), make it executable, and put it on your `PATH`. Each release lists SHA-256 checksums. The binaries aren't code-signed.
+
+From source: `go build -o recoverylab ./cmd/recoverylab`.
+
+## Documentation
+
+| | |
+| --- | --- |
+| [Scenario reference](docs/scenarios.md) | Every setting, with examples, and the built-in fixture's modes |
+| [Fixing guide](docs/fixing.md) | The idempotency-key pattern, section by section, with SQL and Go |
+| [Idempotency in published APIs](docs/idempotency-in-the-wild.md) | What the IETF draft, Stripe, Adyen, PayPal, and others specify, with sources |
+| [Design notes](docs/design.md) | How each failure is injected and what a verdict proves |
+| [Changelog](CHANGELOG.md) | What changed in each release |
+| [Examples](examples) | One runnable scenario per failure |
+
+## Contributing
+
+Bug reports with a scenario file attached are the most useful contribution. [CONTRIBUTING.md](CONTRIBUTING.md) covers the code layout and how to add a check, and [SECURITY.md](SECURITY.md) how to report a security problem.
+
+```sh
+make check    # go vet, go test, go test -race, and the demo
+```
+
+RecoveryLab uses only Go's standard library.
+
+## License
+
+[MIT](LICENSE)

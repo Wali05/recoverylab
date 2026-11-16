@@ -15,6 +15,9 @@ on:
 
 permissions:
   contents: write
+  # For the build provenance attestation.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -57,6 +60,12 @@ jobs:
           (cd dist && sha256sum recoverylab_* > checksums.txt)
           "./dist/recoverylab_${version}_linux_amd64" version | grep -Fx "RecoveryLab $version"
           "./dist/recoverylab_${version}_linux_amd64" demo
+      # Records which workflow run and commit built each binary. Verify with
+      # gh attestation verify FILE --repo Wali05/recoverylab
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/recoverylab_*
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.7.0
+
+A new failure, and defaults that match how published APIs behave.
+
+- New check: **client timeout**. RecoveryLab sends the request, hangs up without reading the reply, and retries, backing off while the service answers 409. It catches a handler that is cancelled halfway when the client disconnects: the effect saved without its key, the key saved without its effect, or a key left locked. `audit` runs it automatically; `"scenario": "client-timeout"` runs it alone, and `hang_up_after` delays the disconnect.
+- Idempotency keys are recognized under the names real APIs use: any header containing `idempotency` (`X-Idempotency-Key`, `Cko-Idempotency-Key`), `PayPal-Request-Id`, and a body field such as `idempotency_key`. `init` and `discover` take `--key-header`, and `discover` uses the name the OpenAPI document declares.
+- An audit accepts 400, 409, or 422 as the rejection of a reused key, since published APIs don't agree on one code. `expected_reuse_status` still pins a single code, and the new `reuse_response.allowed_statuses` lists several.
+- The demo covers all five failures in one table.
+- The fixture has an `abort-bug` mode that only the client-timeout check catches, and its correct mode marks replays with `Idempotent-Replayed: true`.
+- New docs: [Idempotency in published APIs](https://github.com/Wali05/recoverylab/blob/main/docs/idempotency-in-the-wild.md), a sourced comparison of the IETF draft, Stripe, Adyen, PayPal, Checkout.com, GoCardless, and Square, and a [scenario reference](https://github.com/Wali05/recoverylab/blob/main/docs/scenarios.md). The fixing guide has a section on clients that hang up.
+- The README is reorganized, with a comparison to related tools and a list of limits.
+- Release binaries come with a build provenance attestation.
+- `recoverylab help` is shorter and lists every command, failure, and report format.
+
+Scenario files from 0.6 still load and run the same way. In JSON reports, `key_reuse_response.expected_http_status` is replaced by `allowed_http_statuses` when several codes are accepted, as in an audit.
+
 ## 0.6.0
 
 Stricter checks, a guide to fixing what they find, and faster installs.

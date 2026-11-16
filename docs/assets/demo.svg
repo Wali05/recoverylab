@@ -1,19 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="638" viewBox="0 0 1200 638" role="img" aria-labelledby="title desc">
   <title id="title">RecoveryLab demo terminal output</title>
-  <desc id="desc">A lost reply leads to a retry. The demo shows three healthy fixture cases holding and three deliberately injected defects detected.</desc>
-  <rect width="1200" height="360" rx="18" fill="#0d1117"/>
-  <rect x="1" y="1" width="1198" height="358" rx="17" fill="none" stroke="#30363d" stroke-width="2"/>
+  <desc id="desc">The demo runs five failures against a correct server and a deliberately buggy one. All five correct cases pass and all five injected bugs are caught.</desc>
+  <rect width="1200" height="638" rx="18" fill="#0d1117"/>
+  <rect x="1" y="1" width="1198" height="636" rx="17" fill="none" stroke="#30363d" stroke-width="2"/>
   <circle cx="34" cy="32" r="7" fill="#f85149"/>
   <circle cx="59" cy="32" r="7" fill="#d29922"/>
   <circle cx="84" cy="32" r="7" fill="#3fb950"/>
   <text x="600" y="38" text-anchor="middle" fill="#8b949e" font-family="Segoe UI, sans-serif" font-size="17">RecoveryLab · built-in demo</text>
   <line x1="1" y1="60" x2="1199" y2="60" stroke="#30363d"/>
-  <g font-family="Consolas, ui-monospace, monospace" font-size="19">
-    <text x="34" y="105" fill="#8b949e">$ <tspan fill="#e6edf3">recoverylab demo</tspan></text>
-    <text x="34" y="151" fill="#c9d1d9">A write succeeds, its reply vanishes, and the client retries. <tspan fill="#8b949e">(observed/expected)</tspan></text>
-    <text x="34" y="192" fill="#c9d1d9">Lost response: correct <tspan fill="#3fb950">PASS 1/1</tspan> | duplicate bug <tspan fill="#ffa657">VIOLATION 2/1</tspan></text>
-    <text x="34" y="233" fill="#c9d1d9">16 requests at once: correct <tspan fill="#3fb950">PASS 1/1</tspan> | race bug <tspan fill="#ffa657">VIOLATION 16/1</tspan></text>
-    <text x="34" y="274" fill="#c9d1d9">Crash after 2xx: correct <tspan fill="#3fb950">PASS 1/1</tspan> | early ack bug <tspan fill="#ffa657">VIOLATION 0/1</tspan></text>
-    <text x="34" y="326" fill="#3fb950">Demo passed: 3 healthy cases held; 3 injected defects were detected.</text>
+  <g font-family="Consolas, ui-monospace, 'DejaVu Sans Mono', monospace" font-size="17" xml:space="preserve">
+    <text y="100"><tspan x="40.2" textLength="10.2" fill="#8b949e">$</tspan><tspan x="60.6" textLength="163.2" fill="#e6edf3">recoverylab demo</tspan></text>
+    <text y="154"><tspan x="40.2" textLength="163.2" fill="#e6edf3" font-weight="700">RecoveryLab demo</tspan><tspan x="213.6" textLength="703.8" fill="#8b949e">· each failure against a correct server and one with a deliberate bug</tspan></text>
+    <text y="208"><tspan x="356.4" textLength="142.8" fill="#8b949e">correct server</tspan><tspan x="540.0" textLength="122.4" fill="#8b949e">buggy server</tspan></text>
+    <text y="235"><tspan x="50.4" textLength="265.2" fill="#c9d1d9">Reply lost, client retries</tspan><tspan x="356.4" textLength="81.6" fill="#3fb950">PASS 1/1</tspan><tspan x="540.0" textLength="132.6" fill="#ffa657">VIOLATION 2/1</tspan><tspan x="703.2" textLength="132.6" fill="#8b949e">duplicate-bug</tspan></text>
+    <text y="262"><tspan x="50.4" textLength="275.4" fill="#c9d1d9">Client hangs up mid-request</tspan><tspan x="356.4" textLength="81.6" fill="#3fb950">PASS 1/1</tspan><tspan x="540.0" textLength="132.6" fill="#ffa657">VIOLATION 2/1</tspan><tspan x="703.2" textLength="91.8" fill="#8b949e">abort-bug</tspan></text>
+    <text y="289"><tspan x="50.4" textLength="193.8" fill="#c9d1d9">16 requests at once</tspan><tspan x="356.4" textLength="81.6" fill="#3fb950">PASS 1/1</tspan><tspan x="540.0" textLength="142.8" fill="#ffa657">VIOLATION 16/1</tspan><tspan x="703.2" textLength="81.6" fill="#8b949e">race-bug</tspan></text>
+    <text y="316"><tspan x="50.4" textLength="244.8" fill="#c9d1d9">Same key, different body</tspan><tspan x="356.4" textLength="81.6" fill="#3fb950">PASS 1/1</tspan><tspan x="540.0" textLength="132.6" fill="#ffa657">VIOLATION 2/1</tspan><tspan x="703.2" textLength="132.6" fill="#8b949e">duplicate-bug</tspan></text>
+    <text y="343"><tspan x="50.4" textLength="214.2" fill="#c9d1d9">Crash right after 2xx</tspan><tspan x="356.4" textLength="81.6" fill="#3fb950">PASS 1/1</tspan><tspan x="540.0" textLength="132.6" fill="#ffa657">VIOLATION 0/1</tspan><tspan x="703.2" textLength="132.6" fill="#8b949e">early-ack-bug</tspan></text>
+    <text y="397"><tspan x="50.4" textLength="601.8" fill="#8b949e">writes observed / writes expected, with the name of the bug</tspan></text>
+    <text y="451"><tspan x="40.2" textLength="642.6" fill="#e6edf3" font-weight="700">Demo passed: 5 correct cases held; 5 injected bugs were caught.</tspan></text>
+    <text y="505"><tspan x="40.2" textLength="408.0" fill="#c9d1d9">Try it on your own API (start it first):</tspan></text>
+    <text y="532"><tspan x="60.6" textLength="540.6" fill="#c9d1d9">recoverylab init --url http://127.0.0.1:8080/orders \</tspan></text>
+    <text y="559"><tspan x="81.0" textLength="612.0" fill="#c9d1d9">--state http://127.0.0.1:8080/orders --body &#x27;{&quot;sku&quot;:&quot;book&quot;}&#x27;</tspan></text>
+    <text y="586"><tspan x="60.6" textLength="346.8" fill="#c9d1d9">recoverylab audit recoverylab.json</tspan></text>
   </g>
 </svg>

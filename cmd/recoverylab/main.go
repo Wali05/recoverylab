@@ -292,7 +292,8 @@ func demo(args []string) int {
 	}
 	fmt.Fprintf(os.Stdout, " %s\n", s.bold(fmt.Sprintf("Demo passed: %d correct cases held; %d injected bugs were caught.", len(cases), len(cases))))
 	fmt.Fprintln(os.Stdout, "\n Try it on your own API (start it first):")
-	fmt.Fprintln(os.Stdout, "   recoverylab init --url http://127.0.0.1:8080/orders --state http://127.0.0.1:8080/orders --body '{\"sku\":\"book\"}'")
+	fmt.Fprintln(os.Stdout, "   recoverylab init --url http://127.0.0.1:8080/orders \\")
+	fmt.Fprintln(os.Stdout, "     --state http://127.0.0.1:8080/orders --body '{\"sku\":\"book\"}'")
 	fmt.Fprintln(os.Stdout, "   recoverylab audit recoverylab.json")
 	fmt.Fprintln(os.Stdout)
 	return 0

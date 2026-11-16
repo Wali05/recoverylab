@@ -1,39 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="913" viewBox="0 0 1200 913" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1340" viewBox="0 0 1200 1340" role="img" aria-labelledby="title desc">
   <title id="title">RecoveryLab audit terminal output</title>
-  <desc id="desc">An audit of a service with a check-then-write race. The lost-response check passes, concurrent duplicates and key reuse fail, the crash check is skipped, and RecoveryLab explains the likely cause and fix.</desc>
-  <rect width="1200" height="913" rx="18" fill="#0d1117"/>
-  <rect x="1" y="1" width="1198" height="911" rx="17" fill="none" stroke="#30363d" stroke-width="2"/>
+  <desc id="desc">An audit of a service that drops its idempotency key when the client disconnects. Lost response and concurrent duplicates pass, client timeout and key reuse fail, the crash check is skipped, and RecoveryLab explains the likely cause and fix for each failure.</desc>
+  <rect width="1200" height="1340" rx="18" fill="#0d1117"/>
+  <rect x="1" y="1" width="1198" height="1338" rx="17" fill="none" stroke="#30363d" stroke-width="2"/>
   <circle cx="34" cy="32" r="7" fill="#f85149"/>
   <circle cx="59" cy="32" r="7" fill="#d29922"/>
   <circle cx="84" cy="32" r="7" fill="#3fb950"/>
   <text x="600" y="38" text-anchor="middle" fill="#8b949e" font-family="Segoe UI, sans-serif" font-size="17">RecoveryLab · audit</text>
   <line x1="1" y1="60" x2="1199" y2="60" stroke="#30363d"/>
-  <g font-family="Consolas, ui-monospace, monospace" font-size="17">
-    <text y="100"><tspan x="30.0" fill="#8b949e">$</tspan><tspan x="50.4" fill="#e6edf3">recoverylab audit orders.json</tspan></text>
-    <text y="154"><tspan x="40.2" fill="#e6edf3" font-weight="700">RecoveryLab audit</tspan><tspan x="223.8" fill="#8b949e">· post-orders</tspan></text>
-    <text y="181"><tspan x="40.2" fill="#8b949e">POST http://127.0.0.1:8080/operations</tspan></text>
-    <text y="235"><tspan x="50.4" fill="#3fb950">✓</tspan><tspan x="70.8" fill="#3fb950" font-weight="700">PASS</tspan><tspan x="183.0" fill="#e6edf3" font-weight="700">Lost response</tspan><tspan x="417.6" fill="#c9d1d9">The client lost the reply and retried; the write</tspan></text>
-    <text y="262"><tspan x="417.6" fill="#c9d1d9">still happened exactly once.</tspan></text>
-    <text y="289"><tspan x="50.4" fill="#ffa657">✗</tspan><tspan x="70.8" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="183.0" fill="#e6edf3" font-weight="700">Concurrent duplicates</tspan><tspan x="417.6" fill="#c9d1d9">0 of 5 runs held. 16 identical requests arrived</tspan></text>
-    <text y="316"><tspan x="417.6" fill="#c9d1d9">together and the count went up by 16 instead of 1.</tspan></text>
-    <text y="343"><tspan x="417.6" fill="#8b949e">5 bursts of 16</tspan></text>
-    <text y="370"><tspan x="50.4" fill="#ffa657">✗</tspan><tspan x="70.8" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="183.0" fill="#e6edf3" font-weight="700">Key reuse</tspan><tspan x="417.6" fill="#c9d1d9">The changed request got HTTP 200, but nothing new</tspan></text>
-    <text y="397"><tspan x="417.6" fill="#c9d1d9">was written.</tspan></text>
-    <text y="424"><tspan x="417.6" fill="#8b949e">changed /quantity from 1 to 2</tspan></text>
-    <text y="451"><tspan x="50.4" fill="#8b949e">–</tspan><tspan x="70.8" fill="#8b949e" font-weight="700">SKIPPED</tspan><tspan x="183.0" fill="#e6edf3" font-weight="700">Crash after ack</tspan><tspan x="417.6" fill="#c9d1d9">Add a &quot;service&quot; block so RecoveryLab can start,</tspan></text>
-    <text y="478"><tspan x="417.6" fill="#c9d1d9">kill, and restart your process.</tspan></text>
-    <text y="532"><tspan x="40.2" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="142.2" fill="#e6edf3" font-weight="700">1 of 3 checks held.</tspan></text>
-    <text y="559"><tspan x="40.2" fill="#8b949e">1 skipped; see the reasons above.</tspan></text>
-    <text y="613"><tspan x="40.2" fill="#e6edf3" font-weight="700">Concurrent duplicates</tspan></text>
-    <text y="640"><tspan x="50.4" fill="#e6edf3" font-weight="700">What happened</tspan><tspan x="203.4" fill="#c9d1d9">16 identical requests arrived together and the count went up</tspan></text>
-    <text y="667"><tspan x="203.4" fill="#c9d1d9">by 16 instead of 1.</tspan></text>
-    <text y="694"><tspan x="50.4" fill="#e6edf3" font-weight="700">Likely cause</tspan><tspan x="203.4" fill="#c9d1d9">This is a check-then-write race. Several requests asked &quot;have</tspan></text>
-    <text y="721"><tspan x="203.4" fill="#c9d1d9">I seen this key?&quot; before any of them recorded it, so they all</tspan></text>
-    <text y="748"><tspan x="203.4" fill="#c9d1d9">went ahead.</tspan></text>
-    <text y="775"><tspan x="50.4" fill="#e6edf3" font-weight="700">How to fix</tspan><tspan x="203.4" fill="#c9d1d9">• Make claiming the key atomic: a unique index on the key plus</tspan></text>
-    <text y="802"><tspan x="223.8" fill="#c9d1d9">INSERT ... ON CONFLICT DO NOTHING, or a row lock, before</tspan></text>
-    <text y="829"><tspan x="223.8" fill="#c9d1d9">doing the work.</tspan></text>
-    <text y="856"><tspan x="203.4" fill="#c9d1d9">• Requests that lose the race should wait for the winner and</tspan></text>
-    <text y="883"><tspan x="223.8" fill="#c9d1d9">replay its result, or return 409 while it is still running.</tspan></text>
+  <g font-family="Consolas, ui-monospace, 'DejaVu Sans Mono', monospace" font-size="17" xml:space="preserve">
+    <text y="100"><tspan x="40.2" textLength="10.2" fill="#8b949e">$</tspan><tspan x="60.6" textLength="295.8" fill="#e6edf3">recoverylab audit orders.json</tspan></text>
+    <text y="154"><tspan x="40.2" textLength="173.4" fill="#e6edf3" font-weight="700">RecoveryLab audit</tspan><tspan x="223.8" textLength="132.6" fill="#8b949e">· post-orders</tspan></text>
+    <text y="181"><tspan x="40.2" textLength="377.4" fill="#8b949e">POST http://127.0.0.1:8080/operations</tspan></text>
+    <text y="235"><tspan x="50.4" textLength="10.2" fill="#3fb950">✓</tspan><tspan x="70.8" textLength="40.8" fill="#3fb950" font-weight="700">PASS</tspan><tspan x="183.0" textLength="132.6" fill="#e6edf3" font-weight="700">Lost response</tspan><tspan x="417.6" textLength="489.6" fill="#c9d1d9">The client lost the reply and retried; the write</tspan></text>
+    <text y="262"><tspan x="417.6" textLength="285.6" fill="#c9d1d9">still happened exactly once.</tspan></text>
+    <text y="289"><tspan x="50.4" textLength="10.2" fill="#ffa657">✗</tspan><tspan x="70.8" textLength="91.8" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="183.0" textLength="142.8" fill="#e6edf3" font-weight="700">Client timeout</tspan><tspan x="417.6" textLength="479.4" fill="#c9d1d9">The client hung up mid-request and retried, and</tspan></text>
+    <text y="316"><tspan x="417.6" textLength="438.6" fill="#c9d1d9">the write ran twice (the count changed by 2</tspan></text>
+    <text y="343"><tspan x="417.6" textLength="142.8" fill="#c9d1d9">instead of 1).</tspan></text>
+    <text y="370"><tspan x="50.4" textLength="10.2" fill="#3fb950">✓</tspan><tspan x="70.8" textLength="40.8" fill="#3fb950" font-weight="700">PASS</tspan><tspan x="183.0" textLength="214.2" fill="#e6edf3" font-weight="700">Concurrent duplicates</tspan><tspan x="417.6" textLength="489.6" fill="#c9d1d9">5 of 5 runs held. 16 copies arrived together and</tspan></text>
+    <text y="397"><tspan x="417.6" textLength="387.6" fill="#c9d1d9">the write still happened exactly once.</tspan></text>
+    <text y="424"><tspan x="417.6" textLength="142.8" fill="#8b949e">5 bursts of 16</tspan></text>
+    <text y="451"><tspan x="50.4" textLength="10.2" fill="#ffa657">✗</tspan><tspan x="70.8" textLength="91.8" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="183.0" textLength="91.8" fill="#e6edf3" font-weight="700">Key reuse</tspan><tspan x="417.6" textLength="499.8" fill="#c9d1d9">The changed request got HTTP 200, but nothing new</tspan></text>
+    <text y="478"><tspan x="417.6" textLength="122.4" fill="#c9d1d9">was written.</tspan></text>
+    <text y="505"><tspan x="417.6" textLength="275.4" fill="#8b949e">changed /amount from 1 to 2</tspan></text>
+    <text y="532"><tspan x="50.4" textLength="10.2" fill="#8b949e">–</tspan><tspan x="70.8" textLength="71.4" fill="#8b949e">SKIPPED</tspan><tspan x="183.0" textLength="153.0" fill="#e6edf3" font-weight="700">Crash after ack</tspan><tspan x="417.6" textLength="479.4" fill="#c9d1d9">Add a &quot;service&quot; block so RecoveryLab can start,</tspan></text>
+    <text y="559"><tspan x="417.6" textLength="316.2" fill="#c9d1d9">kill, and restart your process.</tspan></text>
+    <text y="613"><tspan x="40.2" textLength="91.8" fill="#ffa657" font-weight="700">VIOLATION</tspan><tspan x="142.2" textLength="193.8" fill="#e6edf3" font-weight="700">2 of 4 checks held.</tspan></text>
+    <text y="640"><tspan x="40.2" textLength="336.6" fill="#8b949e">1 skipped; see the reasons above.</tspan></text>
+    <text y="694"><tspan x="40.2" textLength="142.8" fill="#e6edf3" font-weight="700">Client timeout</tspan></text>
+    <text y="721"><tspan x="50.4" textLength="132.6" fill="#e6edf3" font-weight="700">What happened</tspan><tspan x="203.4" textLength="622.2" fill="#c9d1d9">The client hung up mid-request and retried, and the write ran</tspan></text>
+    <text y="748"><tspan x="203.4" textLength="448.8" fill="#c9d1d9">twice (the count changed by 2 instead of 1).</tspan></text>
+    <text y="775"><tspan x="50.4" textLength="122.4" fill="#e6edf3" font-weight="700">Likely cause</tspan><tspan x="203.4" textLength="571.2" fill="#c9d1d9">The first request wrote its effect, but the retry wasn&#x27;t</tspan></text>
+    <text y="802"><tspan x="203.4" textLength="612.0" fill="#c9d1d9">recognized as the same operation. Either the service doesn&#x27;t</tspan></text>
+    <text y="829"><tspan x="203.4" textLength="632.4" fill="#c9d1d9">deduplicate retries at all, or the first request was cancelled</tspan></text>
+    <text y="856"><tspan x="203.4" textLength="612.0" fill="#c9d1d9">when the client disconnected, after the effect was saved and</tspan></text>
+    <text y="883"><tspan x="203.4" textLength="193.8" fill="#c9d1d9">before the key was.</tspan></text>
+    <text y="910"><tspan x="50.4" textLength="102.0" fill="#e6edf3" font-weight="700">How to fix</tspan><tspan x="203.4" textLength="632.4" fill="#c9d1d9">• Write the idempotency key and the effect in one transaction,</tspan></text>
+    <text y="937"><tspan x="223.8" textLength="469.2" fill="#c9d1d9">so a cancelled request leaves both or neither.</tspan></text>
+    <text y="964"><tspan x="203.4" textLength="601.8" fill="#c9d1d9">• Don&#x27;t let a client disconnect cancel work that is already</tspan></text>
+    <text y="991"><tspan x="223.8" textLength="530.4" fill="#c9d1d9">partly committed: finish it, or roll all of it back.</tspan></text>
+    <text y="1018"><tspan x="50.4" textLength="102.0" fill="#e6edf3" font-weight="700">Learn more</tspan><tspan x="203.4" textLength="948.6" fill="#8b949e">https://github.com/Wali05/recoverylab/blob/main/docs/fixing.md#survive-a-client-that-hangs-up</tspan></text>
+    <text y="1072"><tspan x="40.2" textLength="91.8" fill="#e6edf3" font-weight="700">Key reuse</tspan></text>
+    <text y="1099"><tspan x="50.4" textLength="132.6" fill="#e6edf3" font-weight="700">What happened</tspan><tspan x="203.4" textLength="632.4" fill="#c9d1d9">The changed request got HTTP 200, but nothing new was written.</tspan></text>
+    <text y="1126"><tspan x="50.4" textLength="122.4" fill="#e6edf3" font-weight="700">Likely cause</tspan><tspan x="203.4" textLength="632.4" fill="#c9d1d9">The service replayed the first result for a different request.</tspan></text>
+    <text y="1153"><tspan x="203.4" textLength="612.0" fill="#c9d1d9">The client believes its changed request went through when it</tspan></text>
+    <text y="1180"><tspan x="203.4" textLength="71.4" fill="#c9d1d9">didn&#x27;t.</tspan></text>
+    <text y="1207"><tspan x="50.4" textLength="102.0" fill="#e6edf3" font-weight="700">How to fix</tspan><tspan x="203.4" textLength="571.2" fill="#c9d1d9">• Compare a fingerprint of the request body with the one</tspan></text>
+    <text y="1234"><tspan x="223.8" textLength="581.4" fill="#c9d1d9">stored for the key, and answer HTTP 400, 409, or 422 when</tspan></text>
+    <text y="1261"><tspan x="223.8" textLength="122.4" fill="#c9d1d9">they differ.</tspan></text>
+    <text y="1288"><tspan x="50.4" textLength="102.0" fill="#e6edf3" font-weight="700">Learn more</tspan><tspan x="203.4" textLength="918.0" fill="#8b949e">https://github.com/Wali05/recoverylab/blob/main/docs/fixing.md#bind-the-key-to-the-request</tspan></text>
   </g>
 </svg>

@@ -21,6 +21,26 @@ The proxy accepts exactly one client operation. It reads the complete client req
 
 The retry reuses the **same method, URL, body, and headers**. If you include an idempotency key, it reuses that too. You can put `{{run_id}}` in the request; RecoveryLab fills it in once before the experiment so separate runs do not share a key. The retry must return 2xx by default. A scenario can list other accepted HTTP codes with `retry_response.allowed_statuses` and can compare selected JSON values with `retry_response.same_json_pointers`. The proxy holds the original reply in memory for that comparison; it still sends none of it to the client.
 
+## Client timeout
+
+```text
+RecoveryLab client                          service
+       │                                       │
+       ├── POST (key K) ──────────────────────►│  handler starts
+       ├── close connection, read nothing ────►│  handler is cancelled, or carries on
+       ├── POST (key K) ──────────────────────►│
+       │◄── 409 while the first one runs ──────┤  (optional)
+       │      back off, send again             │
+       │◄── final retry response ──────────────┤
+       ├── GET state ─────────────────────────►│
+```
+
+There is no proxy here. RecoveryLab opens its own TCP connection, writes the request, and closes the connection without reading a reply: immediately by default, or after `hang_up_after`. That is what a server sees when a client's timeout fires or a load balancer gives up. Whether the handler is cancelled depends on the framework, and the check is valid either way: after the retry settles there must be exactly one effect.
+
+The retry reuses the same request. A 409 means "the first request is still running" in the IETF draft, so RecoveryLab waits and retries: up to six more times, with waits doubling from 50 ms to 1.6 s, about three seconds in all. The last reply must be 2xx unless `retry_response.allowed_statuses` says otherwise. If that list includes 409, the first 409 is final and nothing is retried. Because the first reply is never read, there are no IDs to compare.
+
+RecoveryLab can't confirm the service received the abandoned request, only that it was written to the socket. If it was never processed, the retry is simply the first request and the check passes, which is the right verdict.
+
 ## Concurrent duplicates
 
 The runner starts one goroutine per request, then releases them together. It records each HTTP status. This makes the requests overlap, but it cannot force the target handlers to reach the same line of code at the same moment. The built-in test server pauses between checking a key and writing state so the demo can reproduce the race.
@@ -49,15 +69,15 @@ The readiness URL must not already return 2xx before the managed process starts.
 baseline → original write (2xx) → changed JSON body, same key → exact 4xx check → final state check
 ```
 
-This is a contract check, not a network fault. The report's `fault_injected` field is `false` for this scenario. Both requests use the same method, URL, and headers; only the JSON body changes. The config validator rejects bodies that differ only in formatting or object-key order. The expected rejection code is 422 unless `expected_reuse_status` declares another 4xx code. An unsuccessful original request or an incomplete changed request produces `ERROR`, because the experiment's preconditions were not met. A successful original request followed by an unexpected response code or a second observed write produces `VIOLATION`.
+This is a contract check, not a network fault. The report's `fault_injected` field is `false` for this scenario. Both requests use the same method, URL, and headers; only the JSON body changes. The config validator rejects bodies that differ only in formatting or object-key order. For `run`, the expected rejection code is 422 unless `expected_reuse_status` declares another 4xx code or `reuse_response.allowed_statuses` lists several. The key is whichever header or body field [looks like one](scenarios.md#the-request-and-its-key); a key carried in the body must be identical in both bodies. An unsuccessful original request or an incomplete changed request produces `ERROR`, because the experiment's preconditions were not met. A successful original request followed by an unexpected response code or a second observed write produces `VIOLATION`.
 
 The state check can reveal a second write, while the response check can reveal a silent replay that left the count at one. These checks do not verify every state field or the server's fingerprinting algorithm.
 
 ## Audit
 
-`audit` derives one scenario per failure from a single file and runs them in order: lost response, concurrent duplicates, key reuse, then crash after ack. Settings that only make sense for one scenario stay with that scenario, so `concurrent_response` never reaches the lost-response run and `retry_response` never reaches the burst. Concurrent duplicates run as several independent bursts (five by default) and fail if any burst fails. Each step is still an ordinary experiment with its own run ID, baseline, and verdict.
+`audit` derives one scenario per failure from a single file and runs them in order: lost response, client timeout, concurrent duplicates, key reuse, then crash after ack. Settings that only make sense for one scenario stay with that scenario, so `concurrent_response` never reaches the lost-response run and `retry_response` never reaches the burst. Concurrent duplicates run as several independent bursts (five by default) and fail if any burst fails. Each step is still an ordinary experiment with its own run ID, baseline, and verdict.
 
-Key reuse needs a changed body. When the file has no `changed_body`, the audit changes the first number it finds (reading keys alphabetically) by one, or else the first string that doesn't contain `{{run_id}}`, or else the first boolean, and notes what it changed. A body with nothing to change, or a request without an `Idempotency-Key` header, skips the step. The crash step is skipped without a `service` block and otherwise always retries after restart, so it catches both a lost write and a service that forgets its keys.
+Key reuse needs a changed body. When the file has no `changed_body`, the audit changes the first number it finds (reading keys alphabetically) by one, or else the first string that doesn't contain `{{run_id}}`, or else the first boolean, and notes what it changed. A body with nothing to change, or a request without an idempotency key, skips the step. Published APIs reject a reused key with different codes, so an audit accepts 400, 409, or 422 unless the scenario declares its own; see [Idempotency in published APIs](idempotency-in-the-wild.md). The crash step is skipped without a `service` block and otherwise always retries after restart, so it catches both a lost write and a service that forgets its keys.
 
 Two response rules are on in an audit unless the scenario sets its own. Retries use `retry_response.compare_ids`: RecoveryLab picks ID-like fields (`id`, `uuid`, and names ending in `_id` or `Id`) from the original reply, at the top level or one object down. It then requires a 2xx retry to return the same values. Names containing `request`, `trace`, `span`, `correlation`, `session`, `idempotency`, `nonce`, or `etag` are skipped because they're expected to change. Bursts use `concurrent_response.no_server_errors`, so any 5xx in a burst is a violation even when the count is right. Declaring `same_json_pointers` or `allowed_statuses` replaces these defaults.
 
@@ -83,7 +103,7 @@ Each state invariant is `observed integer = baseline integer + expected_delta`. 
 
 Even several final counts cannot distinguish every incorrect history. A service could create and later delete duplicate records, or mutate an unobserved field. Choose checks that directly reflect the effects of interest, such as both payment and ledger-entry counts. Keep the target isolated from other writers while the experiment runs; otherwise unrelated writes can change the observed values.
 
-RecoveryLab records HTTP codes from retries and concurrent requests. A lost-response retry, and a post-restart retry when enabled, must return 2xx unless the scenario declares exact allowed codes. Concurrent response codes are informational unless `concurrent_response.allowed_statuses` is set. Selecting JSON pointers for retry comparison is optional and should target stable fields such as a resource ID. RecoveryLab does not compare whole responses, headers, or latency.
+RecoveryLab records HTTP codes from retries and concurrent requests. A lost-response retry, a client-timeout retry, and a post-restart retry when enabled, must return 2xx unless the scenario declares exact allowed codes. Concurrent response codes are informational unless `concurrent_response.allowed_statuses` is set. Selecting JSON pointers for retry comparison is optional and should target stable fields such as a resource ID. RecoveryLab does not compare whole responses, headers, or latency.
 
 ## Failure handling
 
