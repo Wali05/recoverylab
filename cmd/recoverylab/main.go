@@ -68,33 +68,36 @@ func currentVersion() string {
 }
 
 func usage() {
-	fmt.Println(`RecoveryLab — test whether local HTTP services preserve state through failures
+	fmt.Println(`RecoveryLab — find duplicate and lost writes in a local HTTP API
 
 Usage:
-  recoverylab demo
-  recoverylab discover --base http://127.0.0.1:8000 [--openapi URL|FILE] [--out DIR]
-  recoverylab init --url WRITE_URL --state STATE_URL [--body JSON] [--out FILE]
-  recoverylab audit [--bursts N] [--format text|json] [--output AUDIT.json] SCENARIO.json|DIR ...
-  recoverylab validate SCENARIO.json
-  recoverylab run [--format text|json] [--output REPORT.json] [--repeat N] SCENARIO.json
-
-Both audit and run also take --junit FILE.xml for CI, --html FILE.html for a
-report you can share, --markdown FILE.md for a GitHub job summary, and
---badge FILE.svg for a README badge.
+  recoverylab demo                      See every check catch a deliberate bug
+  recoverylab discover --base URL       Write a scenario per endpoint from an OpenAPI document
+  recoverylab init --url URL --state URL  Write a scenario for one endpoint
+  recoverylab audit SCENARIO.json|DIR   Run every failure that applies and explain the findings
+  recoverylab run SCENARIO.json         Run only the failure named in the file
+  recoverylab validate SCENARIO.json    Check a scenario without sending anything
+  recoverylab fixture --mode MODE       Start the built-in test server
   recoverylab version
 
-Scenarios:
-  lost-response    Hide an acknowledged response, retry, and verify state.
-  concurrent-duplicates  Send 2–64 copies at once and verify state.
-  crash-after-ack  Kill and restart a managed service; optionally retry afterward.
-  key-reuse        Change the body, reuse its key, and check rejection and state.
+Failures:
+  lost-response          The reply vanishes and the client retries.
+  client-timeout         The client hangs up mid-request, then retries.
+  concurrent-duplicates  2-64 copies of the request arrive at once.
+  key-reuse              The same key comes back with a different body.
+  crash-after-ack        The process is killed after a 2xx, restarted, and retried.
 
-"discover" reads your OpenAPI document and writes a scenario per write endpoint.
-"init" looks at your state endpoint and writes a scenario you can run straight away.
-"audit" runs every scenario that applies to one request and prints a report card.
+Reports (audit and run):
+  --html FILE.html       Self-contained report with the full timeline
+  --junit FILE.xml       For a CI test tab
+  --markdown FILE.md     For a pull request comment or job summary
+  --badge FILE.svg       For a README
+  --format json          Machine-readable result on stdout; --output FILE saves it
 
-Run "recoverylab demo" for a self-contained example with working and buggy services.
-See examples/ and README.md to test your own local service.`)
+Exit codes: 0 every check held, 1 a check found a violation, 2 a check couldn't finish.
+
+Run "recoverylab COMMAND --help" for a command's flags.
+Docs: https://github.com/Wali05/recoverylab`)
 }
 
 func validate(args []string) int {
@@ -236,70 +239,83 @@ func demo(args []string) int {
 		return 2
 	}
 	defer os.RemoveAll(root)
-	cases := []struct{ mode, scenario, want string }{
-		{"correct", "lost-response", "PASS"},
-		{"duplicate-bug", "lost-response", "VIOLATION"},
-		{"correct", "concurrent-duplicates", "PASS"},
-		{"race-bug", "concurrent-duplicates", "VIOLATION"},
-		{"correct", "crash-after-ack", "PASS"},
-		{"early-ack-bug", "crash-after-ack", "VIOLATION"},
+	cases := []struct{ label, good, bad, scenario string }{
+		{"Reply lost, client retries", "correct", "duplicate-bug", config.LostResponse},
+		{"Client hangs up mid-request", "correct", "abort-bug", config.ClientTimeout},
+		{"16 requests at once", "correct", "race-bug", config.ConcurrentDuplicates},
+		{"Same key, different body", "correct", "duplicate-bug", config.KeyReuse},
+		{"Crash right after 2xx", "correct", "early-ack-bug", config.CrashAfterAck},
 	}
-	allGood := true
-	reports := make([]engine.Report, len(cases))
-	for i, item := range cases {
-		addr, err := freeAddress()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 2
-		}
-		base := "http://" + addr
-		caseDir := filepath.Join(root, fmt.Sprintf("case-%d", i))
-		delta := int64(1)
-		c := config.Config{
-			Name: item.mode + "/" + item.scenario, Scenario: item.scenario, Timeout: "15s", Concurrency: 16,
-			Service: &config.Service{Command: []string{exe, "fixture", "--listen", addr, "--mode", item.mode, "--journal", filepath.Join(caseDir, "journal.jsonl")}, ReadyURL: base + "/health", StartupTimeout: "5s"},
-			Request: config.Request{Method: "POST", URL: base + "/operations", Headers: map[string]string{"Idempotency-Key": "recoverylab-{{run_id}}"}, Body: json.RawMessage(`{"amount":1}`)},
-			Observe: config.Observation{URL: base + "/state", Pointer: "/count", ExpectedDelta: &delta},
-		}
-		if item.scenario != "concurrent-duplicates" {
-			c.Concurrency = 0
-		}
-		r := engine.Run(context.Background(), c)
-		reports[i] = r
-		if r.Status != item.want {
-			allGood = false
-			fmt.Fprintf(os.Stderr, "%s: got %s, expected %s\n", r.Name, r.Status, item.want)
-			if r.Error != "" {
-				fmt.Fprintln(os.Stderr, "  ", r.Error)
+	s := newStyle(os.Stdout)
+	fmt.Fprintf(os.Stdout, "\n %s %s\n\n", s.bold("RecoveryLab demo"), s.dim("· each failure against a correct server and one with a deliberate bug"))
+	fmt.Fprintf(os.Stdout, "  %-29s %-17s %s\n", "", s.dim(fmt.Sprintf("%-17s", "correct server")), s.dim("buggy server"))
+	allGood, n := true, 0
+	for _, item := range cases {
+		var cells []string
+		for _, side := range []struct{ mode, want string }{{item.good, "PASS"}, {item.bad, "VIOLATION"}} {
+			addr, err := freeAddress()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
 			}
+			base := "http://" + addr
+			delta := int64(1)
+			c := config.Config{
+				Name: side.mode + "/" + item.scenario, Scenario: item.scenario, Timeout: "15s",
+				Service: &config.Service{Command: []string{exe, "fixture", "--listen", addr, "--mode", side.mode, "--journal", filepath.Join(root, fmt.Sprintf("case-%d", n), "journal.jsonl")}, ReadyURL: base + "/health", StartupTimeout: "5s"},
+				Request: config.Request{Method: "POST", URL: base + "/operations", Headers: map[string]string{"Idempotency-Key": "recoverylab-{{run_id}}"}, Body: json.RawMessage(`{"amount":1}`)},
+				Observe: config.Observation{URL: base + "/state", Pointer: "/count", ExpectedDelta: &delta},
+			}
+			n++
+			switch item.scenario {
+			case config.ConcurrentDuplicates:
+				c.Concurrency = 16
+			case config.KeyReuse:
+				c.ChangedBody = json.RawMessage(`{"amount":2}`)
+			}
+			r := engine.Run(context.Background(), c)
+			if r.Status != side.want {
+				allGood = false
+				fmt.Fprintf(os.Stderr, "%s: got %s, expected %s\n", r.Name, r.Status, side.want)
+				if r.Error != "" {
+					fmt.Fprintln(os.Stderr, "  ", r.Error)
+				}
+			}
+			cells = append(cells, demoResult(s, r))
 		}
+		fmt.Fprintf(os.Stdout, "  %-29s %s %s\n", item.label, cells[0], cells[1])
 	}
-	fmt.Println("A write succeeds, its reply vanishes, and the client retries. (observed/expected)")
-	fmt.Printf("Lost response: correct %s | duplicate bug %s\n", demoResult(reports[0]), demoResult(reports[1]))
-	fmt.Printf("16 requests at once: correct %s | race bug %s\n", demoResult(reports[2]), demoResult(reports[3]))
-	fmt.Printf("Crash after 2xx: correct %s | early ack bug %s\n", demoResult(reports[4]), demoResult(reports[5]))
+	fmt.Fprintf(os.Stdout, "\n  %s\n\n", s.dim("writes observed / writes expected, with the name of the bug"))
 	if !allGood {
 		fmt.Fprintln(os.Stderr, "Demo failed: at least one fixture missed its expected outcome.")
 		return 1
 	}
-	fmt.Println("Demo passed: 3 healthy cases held; 3 injected defects were detected.")
-	fmt.Println("\nTry it on your own API (start it first):")
-	fmt.Println("  recoverylab init --url http://127.0.0.1:8080/orders --state http://127.0.0.1:8080/orders --body '{\"sku\":\"book\"}'")
-	fmt.Println("  recoverylab audit recoverylab.json")
+	fmt.Fprintf(os.Stdout, " %s\n", s.bold(fmt.Sprintf("Demo passed: %d correct cases held; %d injected bugs were caught.", len(cases), len(cases))))
+	fmt.Fprintln(os.Stdout, "\n Try it on your own API (start it first):")
+	fmt.Fprintln(os.Stdout, "   recoverylab init --url http://127.0.0.1:8080/orders --state http://127.0.0.1:8080/orders --body '{\"sku\":\"book\"}'")
+	fmt.Fprintln(os.Stdout, "   recoverylab audit recoverylab.json")
+	fmt.Fprintln(os.Stdout)
 	return 0
 }
 
-func demoResult(r engine.Report) string {
-	if r.Observed == nil || r.Expected == nil {
-		return r.Status
+// demoResult is one cell of the demo table, padded before coloring so the
+// columns line up: "PASS 1/1" or "VIOLATION 2/1  abort-bug".
+func demoResult(s style, r engine.Report) string {
+	text := r.Status
+	if r.Observed != nil && r.Expected != nil {
+		text = fmt.Sprintf("%s %d/%d", r.Status, *r.Observed-*r.Baseline, *r.Expected-*r.Baseline)
 	}
-	return fmt.Sprintf("%s %d/%d", r.Status, *r.Observed, *r.Expected)
+	mode, _, _ := strings.Cut(r.Name, "/")
+	if r.Status == "PASS" {
+		return s.green(fmt.Sprintf("%-17s", text))
+	}
+	return s.red(fmt.Sprintf("%-15s", text)) + " " + s.dim(mode)
 }
 
 func serveFixture(args []string) int {
 	fs := flag.NewFlagSet("fixture", flag.ContinueOnError)
 	listen := fs.String("listen", "127.0.0.1:8080", "listen address")
-	mode := fs.String("mode", "correct", "correct, duplicate-bug, race-bug, early-ack-bug, replay-bug, or repair-after-crash-bug")
+	mode := fs.String("mode", "correct", strings.Join(fixture.Modes, ", "))
 	journal := fs.String("journal", "journal.jsonl", "persistent journal path")
 	if err := fs.Parse(args); err != nil {
 		return 2

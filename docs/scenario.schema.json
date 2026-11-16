@@ -11,7 +11,7 @@
     "name": { "type": "string", "description": "Shown in reports. Defaults to the file name." },
     "scenario": {
       "description": "Which failure `run` injects. `audit` ignores this and runs every scenario that applies.",
-      "enum": ["lost-response", "concurrent-duplicates", "crash-after-ack", "key-reuse"]
+      "enum": ["lost-response", "client-timeout", "concurrent-duplicates", "key-reuse", "crash-after-ack"]
     },
     "timeout": { "$ref": "#/$defs/duration", "description": "Deadline for the whole experiment. Default 20s." },
     "concurrency": { "type": "integer", "minimum": 2, "maximum": 64, "description": "Copies sent at once by concurrent-duplicates. Default 16." },
@@ -40,7 +40,17 @@
       }
     },
     "changed_body": { "description": "key-reuse only: the body sent with the reused key. Must differ from request.body by value." },
-    "expected_reuse_status": { "type": "integer", "minimum": 400, "maximum": 499, "description": "key-reuse only. Default 422." },
+    "expected_reuse_status": { "type": "integer", "minimum": 400, "maximum": 499, "description": "key-reuse only: the one code that rejects a reused key. Default 422 for run; audit accepts 400, 409, or 422 unless this or reuse_response is set." },
+    "reuse_response": {
+      "type": "object",
+      "description": "key-reuse only: several 4xx codes that count as rejecting a reused key. Use instead of expected_reuse_status.",
+      "additionalProperties": false,
+      "required": ["allowed_statuses"],
+      "properties": {
+        "allowed_statuses": { "type": "array", "minItems": 1, "maxItems": 16, "uniqueItems": true, "items": { "type": "integer", "minimum": 400, "maximum": 499 } }
+      }
+    },
+    "hang_up_after": { "$ref": "#/$defs/duration", "description": "client-timeout only: how long the client waits after sending the request before it closes the connection. Default 0s, which hangs up while the handler is still working. At most 10s." },
     "observe": { "$ref": "#/$defs/observation" },
     "checks": {
       "type": "array",
@@ -51,7 +61,7 @@
     },
     "retry_response": {
       "type": "object",
-      "description": "lost-response and crash-after-ack: what the retry must return. Without it, a lost-response retry must be 2xx.",
+      "description": "lost-response, client-timeout, and crash-after-ack: what the retry must return. Without it, the retry must be 2xx. client-timeout never sees the first reply, so it only takes allowed_statuses.",
       "additionalProperties": false,
       "properties": {
         "allowed_statuses": { "$ref": "#/$defs/statuses" },

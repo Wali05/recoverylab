@@ -38,9 +38,27 @@ type Config struct {
 	ExpectedReuseStatus int                 `json:"expected_reuse_status,omitempty"`
 	Observe             Observation         `json:"observe,omitempty"`
 	Checks              []Observation       `json:"checks,omitempty"`
+	ReuseResponse       *ReuseResponse      `json:"reuse_response,omitempty"`
+	HangUpAfter         string              `json:"hang_up_after,omitempty"`
 	RetryResponse       *RetryResponse      `json:"retry_response,omitempty"`
 	ConcurrentResponse  *ConcurrentResponse `json:"concurrent_response,omitempty"`
 	SourceDir           string              `json:"-"`
+}
+
+// The failures RecoveryLab can inject, in the order an audit runs them.
+const (
+	LostResponse         = "lost-response"
+	ClientTimeout        = "client-timeout"
+	ConcurrentDuplicates = "concurrent-duplicates"
+	KeyReuse             = "key-reuse"
+	CrashAfterAck        = "crash-after-ack"
+)
+
+// ReuseResponse lists the 4xx codes that count as rejecting a reused key.
+// APIs disagree here: the IETF draft says 422, and published APIs also use
+// 400 and 409. Use it instead of expected_reuse_status to accept several.
+type ReuseResponse struct {
+	AllowedStatuses []int `json:"allowed_statuses,omitempty"`
 }
 
 // RetryResponse adds checks for a retry after a lost response or process restart.
@@ -228,6 +246,79 @@ func (c Config) ReuseStatus() int {
 	return c.ExpectedReuseStatus
 }
 
+// ReuseStatuses lists every code that counts as rejecting a reused key.
+func (c Config) ReuseStatuses() []int {
+	if c.ReuseResponse != nil && len(c.ReuseResponse.AllowedStatuses) > 0 {
+		return c.ReuseResponse.AllowedStatuses
+	}
+	return []int{c.ReuseStatus()}
+}
+
+// HangUp is how long a client-timeout run waits after sending the request
+// before it closes the connection. Zero hangs up as soon as the request is
+// on the wire, while the handler is still working.
+func (c Config) HangUp() time.Duration {
+	if c.HangUpAfter == "" {
+		return 0
+	}
+	d, _ := time.ParseDuration(c.HangUpAfter)
+	return d
+}
+
+// KeyHeaders are the names published APIs use for an idempotency key that
+// don't contain the word "idempotency". Any header whose name does contain it
+// (Idempotency-Key, X-Idempotency-Key, Cko-Idempotency-Key, ...) also counts.
+var KeyHeaders = []string{"PayPal-Request-Id"}
+
+// IsKeyName reports whether a header or body field name carries an
+// idempotency key.
+func IsKeyName(name string) bool {
+	if strings.Contains(strings.ToLower(name), "idempotency") {
+		return true
+	}
+	for _, known := range KeyHeaders {
+		if strings.EqualFold(name, known) {
+			return true
+		}
+	}
+	return false
+}
+
+// Key finds the idempotency key a request carries: a header such as
+// Idempotency-Key, or failing that a top-level body field such as
+// idempotency_key. It returns where the key is ("header" or "body") and its
+// name, or empty strings when the request has none.
+func (r Request) Key() (where, name string) {
+	names := make([]string, 0, len(r.Headers))
+	for k, v := range r.Headers {
+		if IsKeyName(k) && strings.TrimSpace(v) != "" {
+			names = append(names, k)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		return "header", names[0]
+	}
+	for k, v := range bodyFields(r.Body) {
+		if text, ok := v.(string); ok && IsKeyName(k) && strings.TrimSpace(text) != "" {
+			names = append(names, k)
+		}
+	}
+	if len(names) > 0 {
+		sort.Strings(names)
+		return "body", names[0]
+	}
+	return "", ""
+}
+
+func bodyFields(body json.RawMessage) map[string]any {
+	var fields map[string]any
+	if len(body) == 0 || json.Unmarshal(body, &fields) != nil {
+		return nil
+	}
+	return fields
+}
+
 func (s Service) StartupDuration() time.Duration {
 	if s.StartupTimeout == "" {
 		return 10 * time.Second
@@ -240,10 +331,21 @@ func (c Config) Validate() error {
 	if c.Name == "" {
 		return errors.New("name is required")
 	}
-	if c.Scenario != "lost-response" && c.Scenario != "crash-after-ack" && c.Scenario != "concurrent-duplicates" && c.Scenario != "key-reuse" {
-		return errors.New("scenario must be lost-response, concurrent-duplicates, crash-after-ack, or key-reuse")
+	switch c.Scenario {
+	case LostResponse, ClientTimeout, ConcurrentDuplicates, KeyReuse, CrashAfterAck:
+	default:
+		return errors.New("scenario must be lost-response, client-timeout, concurrent-duplicates, key-reuse, or crash-after-ack")
 	}
-	if c.Scenario == "concurrent-duplicates" {
+	if c.HangUpAfter != "" {
+		if c.Scenario != ClientTimeout {
+			return errors.New("hang_up_after only applies to client-timeout")
+		}
+		d, err := time.ParseDuration(c.HangUpAfter)
+		if err != nil || d < 0 || d > 10*time.Second {
+			return errors.New("hang_up_after must be a duration from 0s to 10s, such as 50ms")
+		}
+	}
+	if c.Scenario == ConcurrentDuplicates {
 		if c.Workers() < 2 || c.Workers() > 64 {
 			return errors.New("concurrency must be between 2 and 64")
 		}
@@ -251,8 +353,11 @@ func (c Config) Validate() error {
 		return errors.New("concurrency only applies to concurrent-duplicates")
 	}
 	if c.RetryResponse != nil {
-		if c.Scenario != "lost-response" && c.Scenario != "crash-after-ack" {
-			return errors.New("retry_response only applies to lost-response or crash-after-ack")
+		if c.Scenario != LostResponse && c.Scenario != CrashAfterAck && c.Scenario != ClientTimeout {
+			return errors.New("retry_response only applies to lost-response, client-timeout, or crash-after-ack")
+		}
+		if c.Scenario == ClientTimeout && (len(c.RetryResponse.SameJSONPointers) > 0 || c.RetryResponse.CompareIDs) {
+			return errors.New("client-timeout never sees the first reply, so retry_response can only set allowed_statuses")
 		}
 		if len(c.RetryResponse.AllowedStatuses) > 16 {
 			return errors.New("retry_response.allowed_statuses may contain at most 16 codes")
@@ -276,7 +381,7 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.ConcurrentResponse != nil {
-		if c.Scenario != "concurrent-duplicates" {
+		if c.Scenario != ConcurrentDuplicates {
 			return errors.New("concurrent_response only applies to concurrent-duplicates")
 		}
 		if (len(c.ConcurrentResponse.AllowedStatuses) == 0 && !c.ConcurrentResponse.NoServerErrors) || len(c.ConcurrentResponse.AllowedStatuses) > 16 {
@@ -351,7 +456,7 @@ func (c Config) Validate() error {
 	if len(c.Request.Body) > 1<<20 {
 		return errors.New("request.body must be at most 1 MiB")
 	}
-	if c.Scenario == "key-reuse" {
+	if c.Scenario == KeyReuse {
 		if len(c.Request.Body) == 0 || len(c.ChangedBody) == 0 || !json.Valid(c.ChangedBody) {
 			return errors.New("key-reuse requires valid request.body and changed_body JSON")
 		}
@@ -375,24 +480,37 @@ func (c Config) Validate() error {
 		if c.ReuseStatus() < 400 || c.ReuseStatus() > 499 {
 			return errors.New("expected_reuse_status must be a 4xx HTTP status")
 		}
-		keyFound := false
-		for header, value := range c.Request.Headers {
-			if strings.EqualFold(header, "Idempotency-Key") && strings.TrimSpace(value) != "" {
-				keyFound = true
+		if c.ReuseResponse != nil {
+			if c.ExpectedReuseStatus != 0 {
+				return errors.New("use either expected_reuse_status or reuse_response, not both")
+			}
+			if len(c.ReuseResponse.AllowedStatuses) == 0 || len(c.ReuseResponse.AllowedStatuses) > 16 {
+				return errors.New("reuse_response.allowed_statuses needs 1 to 16 codes")
+			}
+			seenStatuses := map[int]bool{}
+			for _, status := range c.ReuseResponse.AllowedStatuses {
+				if status < 400 || status > 499 || seenStatuses[status] {
+					return errors.New("reuse_response.allowed_statuses must contain distinct 4xx HTTP codes")
+				}
+				seenStatuses[status] = true
 			}
 		}
-		if !keyFound {
-			return errors.New("key-reuse requires an Idempotency-Key request header")
+		where, name := c.Request.Key()
+		if where == "" {
+			return errors.New("key-reuse requires an idempotency key: a header such as Idempotency-Key, or a body field such as idempotency_key")
 		}
-	} else if len(c.ChangedBody) > 0 || c.ExpectedReuseStatus != 0 {
-		return errors.New("changed_body and expected_reuse_status only apply to key-reuse")
+		if where == "body" && !reflect.DeepEqual(bodyFields(c.Request.Body)[name], bodyFields(c.ChangedBody)[name]) {
+			return fmt.Errorf("changed_body must keep the same %s, so the key is reused", name)
+		}
+	} else if len(c.ChangedBody) > 0 || c.ExpectedReuseStatus != 0 || c.ReuseResponse != nil {
+		return errors.New("changed_body, expected_reuse_status, and reuse_response only apply to key-reuse")
 	}
 	for k, v := range c.Request.Headers {
 		if strings.ContainsAny(k, "\r\n") || strings.ContainsAny(v, "\r\n") {
 			return errors.New("request.headers cannot contain line breaks")
 		}
 	}
-	if c.Scenario == "crash-after-ack" && c.Service == nil {
+	if c.Scenario == CrashAfterAck && c.Service == nil {
 		return errors.New("crash-after-ack requires a managed service")
 	}
 	if c.Service != nil {

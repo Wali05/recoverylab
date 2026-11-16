@@ -54,11 +54,18 @@ type Report struct {
 }
 
 var titles = map[string]string{
-	"lost-response":         "Lost response",
-	"concurrent-duplicates": "Concurrent duplicates",
-	"key-reuse":             "Key reuse",
-	"crash-after-ack":       "Crash after ack",
+	config.LostResponse:         "Lost response",
+	config.ClientTimeout:        "Client timeout",
+	config.ConcurrentDuplicates: "Concurrent duplicates",
+	config.KeyReuse:             "Key reuse",
+	config.CrashAfterAck:        "Crash after ack",
 }
+
+// ReuseStatuses are the codes an audit accepts as rejecting a reused key
+// when the scenario doesn't name its own. The IETF Idempotency-Key draft
+// says 422; published APIs also answer 400 and 409, and the code matters
+// less than refusing the request and writing nothing.
+var ReuseStatuses = []int{400, 409, 422}
 
 // Plan derives one scenario per failure from a base config. The base can
 // name any scenario, or none; settings that belong to a single scenario are
@@ -70,13 +77,24 @@ func Plan(base config.Config, bursts int) []Step {
 	clean.RetryResponse = nil
 	clean.ChangedBody = nil
 	clean.ExpectedReuseStatus = 0
+	clean.ReuseResponse = nil
+	clean.HangUpAfter = ""
 
 	lost := clean
-	lost.Scenario = "lost-response"
+	lost.Scenario = config.LostResponse
 	lost.RetryResponse = withIDs(base.RetryResponse)
 
+	// The client never sees the first reply here, so there are no IDs to
+	// compare; only the codes the scenario allows carry over.
+	timeout := clean
+	timeout.Scenario = config.ClientTimeout
+	timeout.HangUpAfter = base.HangUpAfter
+	if base.RetryResponse != nil && len(base.RetryResponse.AllowedStatuses) > 0 {
+		timeout.RetryResponse = &config.RetryResponse{AllowedStatuses: base.RetryResponse.AllowedStatuses}
+	}
+
 	burst := clean
-	burst.Scenario = "concurrent-duplicates"
+	burst.Scenario = config.ConcurrentDuplicates
 	burst.Concurrency = base.Concurrency
 	burst.ConcurrentResponse = base.ConcurrentResponse
 	if burst.ConcurrentResponse == nil {
@@ -87,16 +105,21 @@ func Plan(base config.Config, bursts int) []Step {
 
 	steps := []Step{
 		{Scenario: lost.Scenario, Runs: 1, Config: lost},
+		{Scenario: timeout.Scenario, Runs: 1, Config: timeout},
 		{Scenario: burst.Scenario, Runs: bursts, Config: burst, Note: fmt.Sprintf("%d bursts of %d", bursts, burst.Workers())},
 	}
 
 	reuse := clean
-	reuse.Scenario = "key-reuse"
+	reuse.Scenario = config.KeyReuse
 	reuse.ExpectedReuseStatus = base.ExpectedReuseStatus
+	reuse.ReuseResponse = base.ReuseResponse
+	if reuse.ExpectedReuseStatus == 0 && reuse.ReuseResponse == nil {
+		reuse.ReuseResponse = &config.ReuseResponse{AllowedStatuses: ReuseStatuses}
+	}
 	step := Step{Scenario: reuse.Scenario, Runs: 1}
-	switch {
-	case !hasKey(base.Request.Headers):
-		step.SkipReason = "The request has no Idempotency-Key header, so there's no key to reuse."
+	switch where, _ := base.Request.Key(); {
+	case where == "":
+		step.SkipReason = "The request has no idempotency key (a header such as Idempotency-Key, or a body field such as idempotency_key), so there's no key to reuse."
 	case len(base.ChangedBody) > 0:
 		reuse.ChangedBody = base.ChangedBody
 		step.Note = "using changed_body"
@@ -111,7 +134,7 @@ func Plan(base config.Config, bursts int) []Step {
 	steps = append(steps, step)
 
 	crash := clean
-	crash.Scenario = "crash-after-ack"
+	crash.Scenario = config.CrashAfterAck
 	// An audit always retries after restart: it catches both a lost write
 	// and a service that forgets its keys when it restarts.
 	crash.RetryResponse = withIDs(base.RetryResponse)
@@ -145,20 +168,12 @@ func withIDs(rule *config.RetryResponse) *config.RetryResponse {
 	return &out
 }
 
-func hasKey(headers map[string]string) bool {
-	for k, v := range headers {
-		if strings.EqualFold(k, "Idempotency-Key") && strings.TrimSpace(v) != "" {
-			return true
-		}
-	}
-	return false
-}
-
 // ChangeBody makes the smallest real change to a JSON body so the audit can
 // reuse its key for a different request: the first number goes up by one, or
 // failing that the first string changes, or the first boolean flips. Strings
 // carrying {{run_id}} are changed only as a last resort, because they may be
-// how the service identifies the operation.
+// how the service identifies the operation, and a key carried in the body
+// (a field such as idempotency_key) is never changed.
 func ChangeBody(body json.RawMessage) (json.RawMessage, string, error) {
 	if len(body) == 0 {
 		return nil, "", fmt.Errorf("the request has no JSON body to change; add changed_body to test key reuse")
@@ -197,6 +212,9 @@ func mutate(node *any, pointer, kind string) (string, string, bool) {
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
+			if config.IsKeyName(k) {
+				continue // a key carried in the body has to stay the same
+			}
 			child := v[k]
 			escaped := strings.ReplaceAll(strings.ReplaceAll(k, "~", "~0"), "/", "~1")
 			if p, note, ok := mutate(&child, pointer+"/"+escaped, kind); ok {

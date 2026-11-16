@@ -60,14 +60,15 @@ func initScenario(args []string) int {
 	pointer := fs.String("pointer", "", "JSON pointer to the counter or list; found automatically if omitted")
 	out := fs.String("out", "recoverylab.json", "where to write the scenario")
 	force := fs.Bool("force", false, "overwrite an existing file")
-	noKey := fs.Bool("no-key", false, "don't add an Idempotency-Key header")
+	noKey := fs.Bool("no-key", false, "don't add an idempotency key header")
+	keyHeader := fs.String("key-header", "Idempotency-Key", "name of the idempotency key header, such as X-Idempotency-Key or PayPal-Request-Id")
 	headers := headerFlags{}
 	fs.Var(headers, "header", `request header, such as "Authorization: Bearer token" (repeatable)`)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || *target == "" || *state == "" {
-		fmt.Fprintln(os.Stderr, "usage: recoverylab init --url WRITE_URL --state STATE_URL [--method POST] [--body JSON] [--header 'K: V'] [--pointer /count] [--out FILE]")
+		fmt.Fprintln(os.Stderr, "usage: recoverylab init --url WRITE_URL --state STATE_URL [--method POST] [--body JSON] [--header 'K: V'] [--key-header NAME] [--pointer /count] [--out FILE]")
 		return 2
 	}
 	if !*force {
@@ -99,9 +100,7 @@ func initScenario(args []string) int {
 		// Auth that the write needs, the state endpoint usually needs too.
 		c.Observe.Headers = map[string]string(headers)
 	}
-	if !*noKey && !hasHeader(c.Request.Headers, "Idempotency-Key") {
-		c.Request.Headers["Idempotency-Key"] = "recoverylab-{{run_id}}"
-	}
+	addKey(&c.Request, *keyHeader, *noKey)
 	if err := c.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "can't build a scenario:", err)
 		return 2
@@ -188,13 +187,18 @@ func scenarioName(method, raw string) string {
 	return name
 }
 
-func hasHeader(h map[string]string, name string) bool {
-	for k := range h {
-		if strings.EqualFold(k, name) {
-			return true
+// addKey gives the request a fresh idempotency key per run, unless it
+// already carries one in a header or the body.
+func addKey(r *config.Request, header string, noKey bool) {
+	if where, _ := r.Key(); noKey || where != "" || strings.TrimSpace(header) == "" {
+		return
+	}
+	for k := range r.Headers {
+		if strings.EqualFold(k, header) {
+			return
 		}
 	}
-	return false
+	r.Headers[header] = "recoverylab-{{run_id}}"
 }
 
 // fetch GETs a local URL directly, without proxies or redirects, and

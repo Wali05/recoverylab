@@ -34,7 +34,8 @@ func discover(args []string) int {
 	spec := fs.String("openapi", "", "OpenAPI JSON file or URL; found on --base if omitted")
 	out := fs.String("out", "recoverylab", "folder for the generated scenarios")
 	force := fs.Bool("force", false, "overwrite scenarios that already exist")
-	noKey := fs.Bool("no-key", false, "don't add an Idempotency-Key header")
+	noKey := fs.Bool("no-key", false, "don't add an idempotency key header")
+	keyHeader := fs.String("key-header", "", "name of the idempotency key header; default: the one the document declares, or Idempotency-Key")
 	headers := headerFlags{}
 	fs.Var(headers, "header", `header for every request, such as "Authorization: Bearer token" (repeatable)`)
 	params := paramFlags{}
@@ -99,7 +100,7 @@ func discover(args []string) int {
 			fmt.Fprintf(os.Stdout, "  %s %s  %s\n", s.dim("–"), s.dim(label), s.dim(e.Skip))
 			continue
 		}
-		c, note, err := scenarioFor(*base, e, headers, *noKey)
+		c, note, err := scenarioFor(*base, e, headers, *keyHeader, *noKey)
 		if err != nil {
 			fmt.Fprintf(os.Stdout, "  %s %s  %s\n", s.amber("!"), label, err)
 			continue
@@ -167,7 +168,7 @@ func loadSpec(base, spec string, headers map[string]string) ([]byte, string, err
 
 // scenarioFor turns an endpoint into a scenario. It reads the list endpoint
 // once so the chosen counter is one that actually exists in a real reply.
-func scenarioFor(base string, e openapi.Endpoint, headers map[string]string, noKey bool) (config.Config, string, error) {
+func scenarioFor(base string, e openapi.Endpoint, headers map[string]string, keyHeader string, noKey bool) (config.Config, string, error) {
 	delta := int64(1)
 	c := config.Config{
 		Schema:   config.SchemaURL,
@@ -188,9 +189,13 @@ func scenarioFor(base string, e openapi.Endpoint, headers map[string]string, noK
 	if len(headers) > 0 {
 		c.Observe.Headers = map[string]string(headers)
 	}
-	if !noKey && !hasHeader(c.Request.Headers, "Idempotency-Key") {
-		c.Request.Headers["Idempotency-Key"] = "recoverylab-{{run_id}}"
+	if keyHeader == "" {
+		keyHeader = e.KeyHeader
 	}
+	if keyHeader == "" {
+		keyHeader = "Idempotency-Key"
+	}
+	addKey(&c.Request, keyHeader, noKey)
 
 	root, err := fetchJSON(c.Observe.URL, headers)
 	if err != nil {

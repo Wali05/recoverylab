@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/Wali05/recoverylab/internal/config"
 )
 
 // Endpoint is one write operation found in the document. Skip explains why
@@ -22,6 +24,8 @@ type Endpoint struct {
 	Body    json.RawMessage
 	Headers map[string]string
 	Secured bool
+	// KeyHeader is the idempotency key header the operation declares, if any.
+	KeyHeader string
 	// ListPath is the GET endpoint on the same path, if the document has one.
 	ListPath string
 	// Pointer and Measure are a guess at what in the list response counts the
@@ -105,8 +109,10 @@ func (d *Document) endpoint(path, method string, item, op map[string]any, params
 		name, _ := p["name"].(string)
 		required, _ := p["required"].(bool)
 		switch {
-		case in == "header" && strings.EqualFold(name, "Idempotency-Key"):
-			// The caller adds a fresh key per run.
+		case in == "header" && config.IsKeyName(name):
+			// The caller adds a fresh key per run, under the name the
+			// document uses (Idempotency-Key, X-Idempotency-Key, ...).
+			e.KeyHeader = name
 		case in == "header" && required && !strings.EqualFold(name, "Authorization"):
 			value := d.example(d.paramSchema(p), 0)
 			if value == nil {

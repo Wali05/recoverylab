@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Wali05/recoverylab/main/docs/scenario.schema.json",
+  "name": "hang-up-then-retry-keeps-one-operation",
+  "scenario": "client-timeout",
+  "request": {
+    "method": "POST",
+    "url": "http://127.0.0.1:8080/operations",
+    "headers": {
+      "Content-Type": "application/json",
+      "Idempotency-Key": "recoverylab-{{run_id}}"
+    },
+    "body": { "amount": 1 }
+  },
+  "observe": {
+    "url": "http://127.0.0.1:8080/state",
+    "pointer": "/count",
+    "expected_delta": 1
+  }
+}

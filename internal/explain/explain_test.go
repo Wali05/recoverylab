@@ -44,7 +44,9 @@ func TestDiagnosesFixtureBugs(t *testing.T) {
 		{"duplicate on retry", "duplicate-bug", func(*config.Config) {}, "VIOLATION", []string{"second time", "the count changed by 2 instead of 1", "unique constraint"}},
 		{"race", "race-bug", func(c *config.Config) { c.Scenario = "concurrent-duplicates"; c.Concurrency = 8 }, "VIOLATION", []string{"check-then-write race", "ON CONFLICT"}},
 		{"changed payload written", "duplicate-bug", func(c *config.Config) { c.Scenario = "key-reuse"; c.ChangedBody = json.RawMessage(`{"amount":2}`) }, "VIOLATION", []string{"another effect", "fingerprint"}},
-		{"changed payload rejected", "correct", func(c *config.Config) { c.Scenario = "key-reuse"; c.ChangedBody = json.RawMessage(`{"amount":2}`) }, "PASS", []string{"rejected"}},
+		{"changed payload rejected", "correct", func(c *config.Config) { c.Scenario = "key-reuse"; c.ChangedBody = json.RawMessage(`{"amount":2}`) }, "PASS", []string{"rejected with HTTP 422"}},
+		{"healthy hang-up", "correct", func(c *config.Config) { c.Scenario = "client-timeout" }, "PASS", []string{"hung up mid-request", "exactly once"}},
+		{"cancelled halfway", "abort-bug", func(c *config.Config) { c.Scenario = "client-timeout" }, "VIOLATION", []string{"hung up mid-request", "ran twice", "one transaction"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r := runFixture(t, test.mode, test.edit)
@@ -165,5 +167,24 @@ func TestGuideLinksPointAtRealSections(t *testing.T) {
 		if !headings[m[1]] {
 			t.Errorf("docs/fixing.md has no section for #%s", m[1])
 		}
+	}
+}
+
+func TestDiagnosesClientTimeoutOutcomes(t *testing.T) {
+	locked := engine.Report{Scenario: "client-timeout", Status: "VIOLATION",
+		Checks:        []engine.StateCheck{{Name: "state", Baseline: 0, Expected: 1, Observed: i64(1)}},
+		RetryResponse: &engine.ResponseCheck{RetryHTTPStatus: 409, ExpectedStatus: "2xx", Retries: 7, Issues: []string{"retry returned HTTP 409; expected 2xx"}}}
+	if d := Report(locked); !strings.Contains(d.Summary, "409 after 7 attempts") || !strings.Contains(d.Cause, "in progress") {
+		t.Errorf("locked key: %+v", d)
+	}
+	phantom := engine.Report{Scenario: "client-timeout", Status: "VIOLATION",
+		Checks:        []engine.StateCheck{{Name: "state", Baseline: 4, Expected: 5, Observed: i64(4)}},
+		RetryResponse: &engine.ResponseCheck{RetryHTTPStatus: 200, ExpectedStatus: "2xx", Retries: 1, Passed: true}}
+	if d := Report(phantom); !strings.Contains(d.Summary, "HTTP 200") || !strings.Contains(d.Cause, "never did the work") {
+		t.Errorf("key without effect: %+v", d)
+	}
+	waited := engine.Report{Scenario: "client-timeout", Status: "PASS", RetryResponse: &engine.ResponseCheck{RetryHTTPStatus: 200, Retries: 3, Passed: true}}
+	if d := Report(waited); !strings.Contains(d.Summary, "409 while the first request was still running") {
+		t.Errorf("backoff should be mentioned: %+v", d)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -116,13 +118,15 @@ func (s *store) has(key string) bool {
 	return exists
 }
 
+// Modes lists the fixture's behaviors. Every mode but "correct" has one
+// deliberate bug that one scenario is meant to catch.
+var Modes = []string{"correct", "duplicate-bug", "race-bug", "abort-bug", "early-ack-bug", "replay-bug", "repair-after-crash-bug"}
+
 // New returns a tiny persistent HTTP service used for executable demonstrations.
 // The bug modes are intentional and must never be used as production examples.
 func New(mode, journal string) (http.Handler, error) {
-	switch mode {
-	case "correct", "duplicate-bug", "race-bug", "early-ack-bug", "replay-bug", "repair-after-crash-bug":
-	default:
-		return nil, fmt.Errorf("unknown fixture mode %q", mode)
+	if !slices.Contains(Modes, mode) {
+		return nil, fmt.Errorf("unknown fixture mode %q; use one of %s", mode, strings.Join(Modes, ", "))
 	}
 	s, err := openStore(journal)
 	if err != nil {
@@ -191,7 +195,34 @@ func New(mode, journal string) (http.Handler, error) {
 					http.Error(w, "Idempotency-Key used with a different body", http.StatusUnprocessableEntity)
 					return
 				}
+				// Stripe marks a stored reply the same way, so a client can
+				// tell a replay from a first-time success.
+				w.Header().Set("Idempotent-Replayed", "true")
 				writeOperation(http.StatusOK, key)
+				return
+			}
+			writeOperation(http.StatusCreated, key)
+			return
+		}
+		if mode == "abort-bug" {
+			// The effect and the key are written in two steps, and the
+			// second step gives up when the client is gone, the way a
+			// handler does when it passes the request context to its
+			// second database call. The effect stays; the key is never
+			// recorded, so the retry runs the write again.
+			_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 1<<20))
+			if s.has(key) {
+				writeOperation(http.StatusOK, key)
+				return
+			}
+			select {
+			case <-r.Context().Done():
+				_, _ = s.add("abandoned:"+key, false)
+				return
+			case <-time.After(250 * time.Millisecond):
+			}
+			if _, err := s.add(key, true); err != nil {
+				http.Error(w, "journal write failed", http.StatusInternalServerError)
 				return
 			}
 			writeOperation(http.StatusCreated, key)

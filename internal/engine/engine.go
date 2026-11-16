@@ -39,13 +39,18 @@ type StateCheck struct {
 }
 
 type ResponseCheck struct {
-	OriginalHTTPStatus int      `json:"original_http_status"`
-	RetryHTTPStatus    int      `json:"retry_http_status"`
-	ExpectedStatus     string   `json:"expected_status"`
-	SameJSONPointers   []string `json:"same_json_pointers,omitempty"`
-	AutoPointers       bool     `json:"auto_pointers,omitempty"`
-	Passed             bool     `json:"passed"`
-	Issues             []string `json:"issues,omitempty"`
+	// OriginalHTTPStatus is absent for client-timeout, which hangs up
+	// before the first reply arrives.
+	OriginalHTTPStatus int    `json:"original_http_status,omitempty"`
+	RetryHTTPStatus    int    `json:"retry_http_status"`
+	ExpectedStatus     string `json:"expected_status"`
+	// Retries counts the retries a client-timeout run sent, including the
+	// ones answered 409 while the first request was still running.
+	Retries          int      `json:"retries,omitempty"`
+	SameJSONPointers []string `json:"same_json_pointers,omitempty"`
+	AutoPointers     bool     `json:"auto_pointers,omitempty"`
+	Passed           bool     `json:"passed"`
+	Issues           []string `json:"issues,omitempty"`
 }
 
 type ConcurrentResponseCheck struct {
@@ -55,11 +60,14 @@ type ConcurrentResponseCheck struct {
 	Issues          []string `json:"issues,omitempty"`
 }
 
+// KeyReuseCheck sets ExpectedHTTPStatus when the scenario names one code and
+// AllowedHTTPStatuses when it accepts several.
 type KeyReuseCheck struct {
-	ExpectedHTTPStatus int      `json:"expected_http_status"`
-	ActualHTTPStatus   int      `json:"actual_http_status"`
-	Passed             bool     `json:"passed"`
-	Issues             []string `json:"issues,omitempty"`
+	ExpectedHTTPStatus  int      `json:"expected_http_status,omitempty"`
+	AllowedHTTPStatuses []int    `json:"allowed_http_statuses,omitempty"`
+	ActualHTTPStatus    int      `json:"actual_http_status"`
+	Passed              bool     `json:"passed"`
+	Issues              []string `json:"issues,omitempty"`
 }
 
 type Report struct {
@@ -87,7 +95,26 @@ func (r *Report) event(step, detail string) {
 	r.Events = append(r.Events, Event{At: time.Now().UTC().Format(time.RFC3339Nano), Step: step, Detail: detail})
 }
 
-func runKeyReuse(ctx context.Context, request config.Request, changedBody json.RawMessage, expectedStatus int, r *Report) error {
+// Expected describes the accepted rejection codes, such as "HTTP 422" or
+// "HTTP 400, 409, or 422".
+func (k KeyReuseCheck) Expected() string {
+	if len(k.AllowedHTTPStatuses) == 0 {
+		return fmt.Sprintf("HTTP %d", k.ExpectedHTTPStatus)
+	}
+	labels := make([]string, len(k.AllowedHTTPStatuses))
+	for i, status := range k.AllowedHTTPStatuses {
+		labels[i] = strconv.Itoa(status)
+	}
+	switch len(labels) {
+	case 1:
+		return "HTTP " + labels[0]
+	case 2:
+		return "HTTP " + labels[0] + " or " + labels[1]
+	}
+	return "HTTP " + strings.Join(labels[:len(labels)-1], ", ") + ", or " + labels[len(labels)-1]
+}
+
+func runKeyReuse(ctx context.Context, request config.Request, changedBody json.RawMessage, accepted []int, r *Report) error {
 	firstStatus, firstErr := send(ctx, request, request.URL)
 	r.Attempts = append(r.Attempts, Attempt{Kind: "original", HTTPStatus: firstStatus, ClientError: errorString(firstErr)})
 	if firstErr != nil {
@@ -100,15 +127,24 @@ func runKeyReuse(ctx context.Context, request config.Request, changedBody json.R
 
 	changedRequest := request
 	changedRequest.Body = changedBody
-	r.event("key reuse", "sent a changed JSON body with the same method, URL, and Idempotency-Key")
+	_, keyName := request.Key()
+	r.event("key reuse", "sent a changed JSON body with the same method, URL, and "+keyName)
 	changedStatus, changedErr := send(ctx, changedRequest, changedRequest.URL)
 	r.Attempts = append(r.Attempts, Attempt{Kind: "changed-payload", HTTPStatus: changedStatus, ClientError: errorString(changedErr)})
 	if changedErr != nil {
 		return fmt.Errorf("changed-payload request: %w", changedErr)
 	}
-	check := KeyReuseCheck{ExpectedHTTPStatus: expectedStatus, ActualHTTPStatus: changedStatus, Passed: changedStatus == expectedStatus}
+	check := KeyReuseCheck{ActualHTTPStatus: changedStatus}
+	if len(accepted) == 1 {
+		check.ExpectedHTTPStatus = accepted[0]
+	} else {
+		check.AllowedHTTPStatuses = append([]int(nil), accepted...)
+	}
+	for _, status := range accepted {
+		check.Passed = check.Passed || changedStatus == status
+	}
 	if !check.Passed {
-		check.Issues = append(check.Issues, fmt.Sprintf("changed payload returned HTTP %d; expected HTTP %d", changedStatus, expectedStatus))
+		check.Issues = append(check.Issues, fmt.Sprintf("changed payload returned HTTP %d; expected %s", changedStatus, check.Expected()))
 		r.event("reuse check", check.Issues[0])
 	} else {
 		r.event("reuse check", fmt.Sprintf("changed payload was rejected with HTTP %d", changedStatus))
@@ -182,14 +218,16 @@ func Run(parent context.Context, c config.Config) (r Report) {
 	}
 
 	switch c.Scenario {
-	case "lost-response":
+	case config.LostResponse:
 		err = runLostResponse(ctx, c.Request, c.RetryResponse, &r)
+	case config.ClientTimeout:
+		err = runClientTimeout(ctx, c.Request, c.HangUp(), c.RetryResponse, &r)
 	case "concurrent-duplicates":
 		err = runConcurrent(ctx, c.Request, c.Workers(), c.ConcurrentResponse, &r)
 	case "crash-after-ack":
 		err = runCrashAfterAck(ctx, c.Request, c.RetryResponse, managed, observations, &r)
 	case "key-reuse":
-		err = runKeyReuse(ctx, c.Request, c.ChangedBody, c.ReuseStatus(), &r)
+		err = runKeyReuse(ctx, c.Request, c.ChangedBody, c.ReuseStatuses(), &r)
 	}
 	var mismatches []string
 	for _, check := range r.AfterRestartChecks {

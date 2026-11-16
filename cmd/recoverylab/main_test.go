@@ -150,8 +150,8 @@ func TestAuditFolderCombinesEndpoints(t *testing.T) {
 	if err := json.Unmarshal(data, &suite); err != nil {
 		t.Fatal(err)
 	}
-	if suite.Status != "PASS" || suite.Endpoints != 2 || suite.Held != 6 || suite.Audits[1].Name != "b" {
-		t.Fatalf("unexpected suite: %+v", suite)
+	if suite.Status != "PASS" || suite.Endpoints != 2 || suite.Held != 8 || suite.Audits[1].Name != "b" {
+		t.Fatalf("got %s for %d endpoints with %d held", suite.Status, suite.Endpoints, suite.Held)
 	}
 	if code := run([]string{"audit", filepath.Join(dir, "missing.json")}); code != 2 {
 		t.Fatal("a missing file should be a usage error")

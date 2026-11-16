@@ -32,6 +32,8 @@ func Report(r engine.Report) Diagnosis {
 		switch r.Scenario {
 		case "lost-response":
 			return lostResponse(r)
+		case "client-timeout":
+			return clientTimeout(r)
 		case "concurrent-duplicates":
 			return concurrent(r)
 		case "crash-after-ack":
@@ -49,6 +51,11 @@ func pass(r engine.Report) Diagnosis {
 	switch r.Scenario {
 	case "lost-response":
 		return Diagnosis{Summary: "The client lost the reply and retried; the write still happened exactly once."}
+	case "client-timeout":
+		if rr := r.RetryResponse; rr != nil && rr.Retries > 1 {
+			return Diagnosis{Summary: fmt.Sprintf("The client hung up mid-request and retried. The service answered 409 while the first request was still running, then the write happened exactly once (%d retries).", rr.Retries)}
+		}
+		return Diagnosis{Summary: "The client hung up mid-request and retried; the write still happened exactly once."}
 	case "concurrent-duplicates":
 		return Diagnosis{Summary: fmt.Sprintf("%d copies arrived together and the write still happened exactly once.", len(r.Attempts))}
 	case "crash-after-ack":
@@ -57,6 +64,9 @@ func pass(r engine.Report) Diagnosis {
 		}
 		return Diagnosis{Summary: "The acknowledged write survived a process crash and restart."}
 	case "key-reuse":
+		if kr := r.KeyReuseResponse; kr != nil {
+			return Diagnosis{Summary: fmt.Sprintf("Reusing the key for a different request was rejected with HTTP %d and nothing extra was written.", kr.ActualHTTPStatus)}
+		}
 		return Diagnosis{Summary: "Reusing the key for a different request was rejected and nothing extra was written."}
 	}
 	return Diagnosis{Summary: "Every declared check held."}
@@ -129,6 +139,60 @@ func lostResponse(r engine.Report) Diagnosis {
 	return retryReply(r, "lost-response")
 }
 
+// clientTimeout explains a client that hung up while the server was still
+// working and then retried. The first reply was never read, so only the
+// count and the retry's status can go wrong.
+func clientTimeout(r engine.Report) Diagnosis {
+	rr := r.RetryResponse
+	if c, ok := missed(r.Checks); ok {
+		switch {
+		case *c.Observed > c.Expected:
+			return Diagnosis{
+				Summary: "The client hung up mid-request and retried, and the write ran twice (" + effects(c) + ").",
+				Learn:   guide("survive-a-client-that-hangs-up"),
+				Cause:   "The first request wrote its effect, but the retry wasn't recognized as the same operation. Either the service doesn't deduplicate retries at all, or the first request was cancelled when the client disconnected, after the effect was saved and before the key was.",
+				Fixes: []string{
+					"Write the idempotency key and the effect in one transaction, so a cancelled request leaves both or neither.",
+					"Don't let a client disconnect cancel work that is already partly committed: finish it, or roll all of it back.",
+				},
+			}
+		case *c.Observed == c.Baseline && rr != nil && rr.Passed:
+			return Diagnosis{
+				Summary: fmt.Sprintf("The retry was answered HTTP %d, but %s didn't change at all.", rr.RetryHTTPStatus, label(c)),
+				Learn:   guide("survive-a-client-that-hangs-up"),
+				Cause:   "The first request probably recorded the key, was cancelled when the client hung up, and never did the work, so the retry was told the operation had already succeeded. It can also mean the write happens later, or the state endpoint isn't measuring what this request writes.",
+				Fixes: []string{
+					"Save the key in the same transaction as the effect, so a cancelled request doesn't leave a key that claims the work is done.",
+					"Check that the state URL and pointer reflect this request: send it once with curl and watch the value.",
+				},
+			}
+		}
+		return Diagnosis{
+			Summary: "After the client hung up and retried, " + effects(c) + ".",
+			Cause:   "Something undid or skipped the write, or expected_delta doesn't match what one request should do.",
+			Fixes:   []string{"Check expected_delta first. If it's right, look for a cancelled request that rolled back after the retry had already been answered."},
+		}
+	}
+	if rr == nil || rr.Passed {
+		return Diagnosis{Summary: "A declared check failed."}
+	}
+	if rr.RetryHTTPStatus == 409 {
+		return Diagnosis{
+			Summary: fmt.Sprintf("The write happened once, but the retry was still getting HTTP 409 after %d attempts over about three seconds.", rr.Retries),
+			Learn:   guide("survive-a-client-that-hangs-up"),
+			Cause:   "The request the client abandoned left its key marked as in progress. A handler that is cancelled when the client disconnects, and never releases the key, locks every retry out until the key expires.",
+			Fixes: []string{
+				"Release the in-progress marker when the handler is cancelled or fails, or give it a short expiry, so a retry can take over.",
+				"Once the first request finishes, answer the same key with its stored result instead of 409.",
+				"If your API answers every duplicate with 409, declare it in retry_response.allowed_statuses.",
+			},
+		}
+	}
+	d := retryReply(r, "client-timeout")
+	d.Learn = guide("survive-a-client-that-hangs-up")
+	return d
+}
+
 func retryReply(r engine.Report, scenario string) Diagnosis {
 	rr := r.RetryResponse
 	if rr == nil || rr.Passed {
@@ -137,6 +201,9 @@ func retryReply(r engine.Report, scenario string) Diagnosis {
 	when := "the retry"
 	if scenario == "crash-after-ack" {
 		when = "the retry after restart"
+	}
+	if scenario == "client-timeout" {
+		when = "the retry after the client hung up"
 	}
 	if !statusAllowed(rr) {
 		d := Diagnosis{
@@ -263,7 +330,7 @@ func keyReuse(r engine.Report) Diagnosis {
 			Summary: "A different request with an already-used key created another effect (" + effects(c) + ").",
 			Learn:   guide("bind-the-key-to-the-request"),
 			Cause:   "The service doesn't remember what the key was first used for, so it can't tell a retry from a new request that reused the key by mistake.",
-			Fixes:   []string{"Store a fingerprint of the request (method, path, and body) with the key. If a key comes back with a different fingerprint, reject it with 422 and write nothing."},
+			Fixes:   []string{"Store a fingerprint of the request (method, path, and body) with the key. If a key comes back with a different fingerprint, reject it with a 4xx (the IETF draft suggests 422) and write nothing."},
 		}
 	}
 	kr := r.KeyReuseResponse
@@ -278,13 +345,13 @@ func keyReuse(r engine.Report) Diagnosis {
 			Summary: fmt.Sprintf("The changed request got HTTP %d, but nothing new was written.", kr.ActualHTTPStatus),
 			Learn:   guide("bind-the-key-to-the-request"),
 			Cause:   "The service replayed the first result for a different request. The client believes its changed request went through when it didn't.",
-			Fixes:   []string{fmt.Sprintf("Compare a fingerprint of the request body with the one stored for the key, and answer HTTP %d when they differ.", kr.ExpectedHTTPStatus)},
+			Fixes:   []string{fmt.Sprintf("Compare a fingerprint of the request body with the one stored for the key, and answer %s when they differ.", kr.Expected())},
 		}
 	}
 	return Diagnosis{
-		Summary: fmt.Sprintf("The changed request was answered with HTTP %d; the scenario expected HTTP %d.", kr.ActualHTTPStatus, kr.ExpectedHTTPStatus),
-		Cause:   "Nothing extra was written, so this may only be a different status code than the scenario assumes.",
-		Fixes:   []string{fmt.Sprintf("If HTTP %d is what your API promises, set \"expected_reuse_status\": %d.", kr.ActualHTTPStatus, kr.ActualHTTPStatus)},
+		Summary: fmt.Sprintf("The changed request was answered with HTTP %d; the scenario expected %s.", kr.ActualHTTPStatus, kr.Expected()),
+		Cause:   "Nothing extra was written, so this may only be a different status code than the scenario assumes. A code such as 401, 404, or 429 can also mean the request never reached the key check.",
+		Fixes:   []string{fmt.Sprintf("If HTTP %d is how your API rejects a reused key, set \"expected_reuse_status\": %d.", kr.ActualHTTPStatus, kr.ActualHTTPStatus)},
 	}
 }
 

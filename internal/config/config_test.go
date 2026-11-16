@@ -212,6 +212,74 @@ func TestKeyReuseValidationAndRunID(t *testing.T) {
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "Idempotency-Key") {
 		t.Fatalf("missing key should fail validation: %v", err)
 	}
+
+	// Real APIs name the key differently, and some carry it in the body.
+	for _, header := range []string{"X-Idempotency-Key", "PayPal-Request-Id", "Cko-Idempotency-Key", "idempotency-key"} {
+		c.Request.Headers = map[string]string{header: "k"}
+		if where, name := c.Request.Key(); where != "header" || name != header {
+			t.Errorf("%s should count as a key header, got %q %q", header, where, name)
+		}
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s: %v", header, err)
+		}
+	}
+	c.Request.Headers = map[string]string{"X-Request-Id": "trace"}
+	if where, _ := c.Request.Key(); where != "" {
+		t.Error("a tracing header is not an idempotency key")
+	}
+	c.Request.Body = json.RawMessage(`{"amount":100,"idempotency_key":"k1"}`)
+	c.ChangedBody = json.RawMessage(`{"amount":200,"idempotency_key":"k2"}`)
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "keep the same idempotency_key") {
+		t.Fatalf("a body key must be reused: %v", err)
+	}
+	c.ChangedBody = json.RawMessage(`{"amount":200,"idempotency_key":"k1"}`)
+	if err := c.Validate(); err != nil {
+		t.Fatalf("a key in the body should be enough: %v", err)
+	}
+
+	c.ReuseResponse = &ReuseResponse{AllowedStatuses: []int{400, 409, 422}}
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("one way to declare reuse codes at a time: %v", err)
+	}
+	c.ExpectedReuseStatus = 0
+	if err := c.Validate(); err != nil || len(c.ReuseStatuses()) != 3 {
+		t.Fatalf("several reuse codes should be valid: %v", err)
+	}
+	c.ReuseResponse.AllowedStatuses = []int{200}
+	if err := c.Validate(); err == nil {
+		t.Fatal("a 2xx is not a rejection")
+	}
+}
+
+func TestClientTimeoutValidation(t *testing.T) {
+	delta := int64(1)
+	c := Config{
+		Name: "hang-up", Scenario: "client-timeout", HangUpAfter: "50ms",
+		Request: Request{Method: "POST", URL: "http://127.0.0.1:8080/orders"},
+		Observe: Observation{URL: "http://127.0.0.1:8080/state", Pointer: "/count", ExpectedDelta: &delta},
+	}
+	if err := c.Validate(); err != nil || c.HangUp().Milliseconds() != 50 {
+		t.Fatalf("valid client-timeout rejected: %v", err)
+	}
+	c.RetryResponse = &RetryResponse{AllowedStatuses: []int{200, 409}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("allowed statuses should apply: %v", err)
+	}
+	c.RetryResponse.CompareIDs = true
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "never sees the first reply") {
+		t.Fatalf("there is no first reply to compare: %v", err)
+	}
+	c.RetryResponse = nil
+	for _, bad := range []string{"-1s", "11s", "soon"} {
+		c.HangUpAfter = bad
+		if err := c.Validate(); err == nil {
+			t.Errorf("hang_up_after %q should be rejected", bad)
+		}
+	}
+	c.HangUpAfter, c.Scenario = "50ms", "lost-response"
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "only applies to client-timeout") {
+		t.Fatalf("hang_up_after belongs to one scenario: %v", err)
+	}
 }
 
 // The published schema must know every setting the loader accepts, or

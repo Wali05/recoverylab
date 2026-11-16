@@ -1,12 +1,13 @@
 # Fixing what RecoveryLab finds
 
-Every finding RecoveryLab reports links to one of the sections below. They describe one design, the one most payment APIs use, and how each part prevents one kind of failure. The examples use PostgreSQL and Go, but the idea carries over to any database with a unique constraint and transactions.
+Every finding RecoveryLab reports links to one of the sections below. They describe one design, the one most payment APIs use, and how each part prevents one kind of failure. For what Stripe, Adyen, PayPal, and others actually do, with sources, see [Idempotency in published APIs](idempotency-in-the-wild.md). The examples use PostgreSQL and Go, but the idea carries over to any database with a unique constraint and transactions.
 
 - [The design in one table](#the-design-in-one-table)
 - [Store the key with the effect](#store-the-key-with-the-effect)
 - [Claim the key atomically](#claim-the-key-atomically)
 - [Replay the first response](#replay-the-first-response)
 - [Bind the key to the request](#bind-the-key-to-the-request)
+- [Survive a client that hangs up](#survive-a-client-that-hangs-up)
 - [Reply after the write commits](#reply-after-the-write-commits)
 - [Keep keys across restarts](#keep-keys-across-restarts)
 - [Let old keys expire](#let-old-keys-expire)
@@ -14,7 +15,7 @@ Every finding RecoveryLab reports links to one of the sections below. They descr
 
 ## The design in one table
 
-The client sends a unique `Idempotency-Key` with each operation and reuses it only when retrying that same operation. The server keeps one row per key, next to the data the operation changes:
+The client sends a unique `Idempotency-Key` with each operation and reuses it only when retrying that same operation. The header's name isn't standardized (PayPal uses `PayPal-Request-Id`, Checkout.com `Cko-Idempotency-Key`, UK Open Banking `x-idempotency-key`, and Square puts `idempotency_key` in the body), and RecoveryLab recognizes all of these. The server keeps one row per key, next to the data the operation changes:
 
 ```sql
 CREATE TABLE idempotency_keys (
@@ -126,7 +127,23 @@ RecoveryLab's `audit` compares ID fields such as `id` and `order_id` between the
 
 *Fixes: reusing a key with a different body creates a second order, or quietly returns the first order.*
 
-A key identifies one operation. If a client bug sends a different body with an old key, neither running it nor replaying the old result is right. The fingerprint stored with the key catches this, and the server answers **422** without writing anything. The IETF draft uses 422 for this case and Stripe compares the parameters of each repeat with the original. Include everything that changes the meaning of the request in the fingerprint: method, path, and body.
+A key identifies one operation. If a client bug sends a different body with an old key, neither running it nor replaying the old result is right. The fingerprint stored with the key catches this, and the server answers with a 4xx without writing anything. The IETF draft uses **422** for this case; Stripe compares the parameters of each repeat with the original and returns an error, and other APIs answer 400 or 409. Refusing the request matters more than which code you pick, so `audit` accepts 400, 409, or 422 unless the scenario names one with `expected_reuse_status`. Include everything that changes the meaning of the request in the fingerprint: method, path, and body.
+
+## Survive a client that hangs up
+
+*Fixes: the client gave up mid-request and retried, and the order was created twice, or never, or the retry got 409 forever.*
+
+Clients disconnect while you're still working: their timeout fires, a phone goes into a tunnel, a load balancer gives up on a slow request. What happens next depends on your framework. Go cancels the request's context when the connection closes, and ASP.NET Core signals `HttpContext.RequestAborted`, so any database call that takes that context or token fails partway through the handler. Other stacks keep running the handler to the end. Both are fine if the work is atomic, and both go wrong in the same three ways if it isn't:
+
+- **The effect is saved, the key isn't.** The order commits, then the insert into `idempotency_keys` is cancelled. The retry looks new and creates a second order.
+- **The key is saved, the effect isn't.** The key commits first, the work is cancelled, and the retry is told the order exists when it doesn't.
+- **The key stays "in progress".** The handler marked the key as running, was cancelled, and never cleared it. Every retry gets 409 until the marker expires.
+
+One transaction for the key and the effect, as in the handler above, rules out the first two: a cancelled request rolls back both. If you mark keys as in progress outside that transaction, clear the marker when the handler fails or is cancelled, and give it a short expiry in case the process dies first.
+
+When part of the work can't be cancelled safely, such as a call to a payment provider that is already on its way, don't hand it the request's context. In Go, `context.WithoutCancel(r.Context())` keeps the values and drops the cancellation; in ASP.NET Core, stop passing `RequestAborted` once the first durable step has committed.
+
+A retry that arrives while the first request is still running should get **409** (the IETF draft's answer), or wait for it. RecoveryLab's `client-timeout` check treats 409 as "try again shortly": it backs off and retries for about three seconds, then expects a 2xx and exactly one effect.
 
 ## Reply after the write commits
 
